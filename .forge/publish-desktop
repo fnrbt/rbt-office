@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack and publish self-contained desktop application archives to NuGet."""
+"""Pack and publish framework-dependent desktop application archives to NuGet."""
 import html
 import json
 import os
@@ -38,9 +38,9 @@ def main():
 def package(work, output, archive, package_id, version, sha):
     project = work / f"{package_id}.csproj"
     readme = work / "README.txt"
-    readme.write_text(f"Linux x86-64 application archive: tools/{archive.name}\nExtract it with: tar xzf {archive.name}\nRun the executable inside the extracted directory. A graphical Linux session is required.\n", encoding="utf-8")
+    readme.write_text(f"Linux x86-64 application archive: tools/{archive.name}\nExtract it with: tar xzf {archive.name}\nRun the executable inside the extracted directory. .NET 10 runtime and a graphical Linux session are required.\n", encoding="utf-8")
     project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework><PackageId>{package_id}</PackageId><Version>{html.escape(version)}</Version><Authors>Rbt</Authors><Description>Self-contained Linux x86-64 desktop application.</Description><IncludeBuildOutput>false</IncludeBuildOutput><EnableDefaultItems>false</EnableDefaultItems><RepositoryType>git</RepositoryType><RepositoryCommit>{html.escape(sha)}</RepositoryCommit></PropertyGroup>
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><PackageId>{package_id}</PackageId><Version>{html.escape(version)}</Version><Authors>Rbt</Authors><Description>Framework-dependent Linux x86-64 desktop application requiring .NET 10.</Description><IncludeBuildOutput>false</IncludeBuildOutput><EnableDefaultItems>false</EnableDefaultItems><RepositoryType>git</RepositoryType><RepositoryCommit>{html.escape(sha)}</RepositoryCommit></PropertyGroup>
   <ItemGroup><None Include="{html.escape(str(archive))}" Pack="true" PackagePath="tools/"/><None Include="{html.escape(str(readme))}" Pack="true" PackagePath="tools/"/></ItemGroup>
 </Project>''', encoding="utf-8")
     subprocess.run(["dotnet", "pack", str(project), "-c", "Release", "-o", str(output)], check=True)
