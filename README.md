@@ -42,6 +42,17 @@ Or drive the engines directly: see [`docs/word-host-api.md`](docs/word-host-api.
 `pnpm install`, then `pnpm run build` (needs the .NET SDK; `dotnet tool restore` first).
 Tests: `bash tests/run-all.sh --core`.
 
+## Desktop Word and Spreadsheet
+
+The native .NET 10 apps edit `.docx` and `.xlsx` files locally. Configure the Forge NuGet feed, then launch either editor:
+
+```sh
+dotnet run --project word-wisp -- path/to/document.docx
+dotnet run --project spreadsheet-wisp -- path/to/workbook.xlsx
+```
+
+The apps use NuGet packages rather than sibling project references. On Linux, Tk86 needs an X display for its Xft font rasterizer, even when Wisp presents the window through Wayland.
+
 ## Licence
 
 MIT; see [LICENSE](LICENSE).

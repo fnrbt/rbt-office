@@ -16,7 +16,7 @@
          assembly and makes the subset/CID writer fail at runtime. -->
     <RbtOpenTypePackageVersion Condition="'$(RbtOpenTypePackageVersion)' == ''">0.1.9</RbtOpenTypePackageVersion>
     <RbtPdfPackageVersion Condition="'$(RbtPdfPackageVersion)' == ''">0.1.25</RbtPdfPackageVersion>
-    <RbtRendererPackageVersion Condition="'$(RbtRendererPackageVersion)' == ''">0.1.4</RbtRendererPackageVersion>
-    <RbtWispPackageVersion Condition="'$(RbtWispPackageVersion)' == ''">0.1.0</RbtWispPackageVersion>
+    <RbtRendererPackageVersion Condition="'$(RbtRendererPackageVersion)' == ''">0.1.17</RbtRendererPackageVersion>
+    <RbtWispPackageVersion Condition="'$(RbtWispPackageVersion)' == ''">0.2.6-tk86.2</RbtWispPackageVersion>
   </PropertyGroup>
 </Project>

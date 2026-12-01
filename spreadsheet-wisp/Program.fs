@@ -7,20 +7,19 @@ open Wisp.Reactive
 open Wisp.Layout
 open Rbt.Office.Ui
 
-module Ui = Wisp.Atrium
+module Tk = Wisp.Tk86Controls
+module TkForms = Wisp.Tk86Forms
+module TkMenu = Wisp.Tk86Menus
+module TkSurface = Wisp.Tk86Surfaces
 module Shell = Wisp.OfficeShell
 module XlUi = Rbt.Spreadsheet.Ui
 module M = Rbt.Spreadsheet.Model
 module Session = Rbt.Spreadsheet.Session
-module L = Rbt.Spreadsheet.Layout
 module EH = Rbt.SpreadsheetWisp.EditorHost
 module Pivot = Rbt.Spreadsheet.Pivot
-module CF = Rbt.Spreadsheet.ConditionalFormatting
 
 let private appW = 1200
 let private appH = 820
-
-let private existingFile path = if File.Exists path then Some path else None
 
 let private recentFilesPath =
     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config/rbt-spreadsheet-wisp/recent.txt")
@@ -143,24 +142,34 @@ let private selfTest () =
 let main argv =
     if Array.contains "--selftest" argv then selfTest () else
     let xlsxPath = argv |> Array.tryFind (fun a -> a.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+    let loaded = xlsxPath |> Option.bind XlsxRead.load
     let st =
-        match xlsxPath |> Option.bind XlsxRead.load with
-        | Some loaded ->
+        match loaded with
+        | Some workbook ->
             xlsxPath |> Option.iter rememberRecent
-            EH.createWithWorkbook loaded
+            EH.createWithWorkbook workbook
         | None ->
             let sheets, names = sampleWorkbook ()
             EH.create sheets names 0
     let shell = Shell.create ()
-    let status = refSignal "Ready"
-    let currentPath = refSignal xlsxPath
+    let status =
+        refSignal (match xlsxPath, loaded with Some path, None -> sprintf "Open failed: %s" path | _ -> "Ready")
+    let currentPath = refSignal (loaded |> Option.bind (fun _ -> xlsxPath))
     let zoom = signal "100"
+    let modelFormula = memo (fun () -> EH.formulaText st)
+    let formula = signal (modelFormula.Peek())
+    let commitFormula () =
+        batch (fun () ->
+            if formula.Peek() <> modelFormula.Peek() then
+                EH.editFormula st (formula.Peek())
+            EH.commitEdit st |> ignore)
 
     let title () =
         let name = currentPath.Value |> Option.map Path.GetFileName |> Option.defaultValue "Book1"
         sprintf "%s - wisp-spreadsheet" name
 
     let writeTo path =
+        commitFormula ()
         let captured = EH.captureSave st
         try
             XlsxWrite.save st path
@@ -311,7 +320,6 @@ let main argv =
         |> Shell.openDialog shell
 
     let actions : XlUi.ShellActions =
-        let fmt () = cellFormatAt st
         { PrintPdf = (fun () -> status.Value <- "PDF export not wired in Wisp app")
           OpenFindReplace = openFindReplaceDialog
           Cut = (fun () -> EH.cutSelection st |> ignore; status.Value <- st.ClipboardStatus.Value)
@@ -398,54 +406,194 @@ let main argv =
           CanUndo = (fun () -> EH.canUndo st)
           CanRedo = (fun () -> EH.canRedo st) }
 
+    let openWorkbook () =
+        commitFormula ()
+        XlUi.openFileDialog loadFromPath |> Shell.openDialog shell
+    let saveAs () =
+        commitFormula ()
+        XlUi.saveFileDialog (currentPath.Peek() |> Option.defaultValue "") writeTo |> Shell.openDialog shell
+    let saveWorkbook () =
+        match currentPath.Peek() with Some p -> writeTo p | None -> saveAs ()
     let menus =
-        let fileMenu =
-            { TestId = "xl-file-open-save"
-              PanelTestId = "xl-file-open-save-panel"
-              Label = "File"
-              Items =
-                [ menuItemShortcut "xl-menu-open" "Open..." "Ctrl+O" None (fun () -> XlUi.openFileDialog loadFromPath |> Shell.openDialog shell)
-                  menuItemShortcut "xl-menu-save" "Save" "Ctrl+S" None (fun () -> match currentPath.Value with Some p -> writeTo p | None -> XlUi.saveFileDialog "" writeTo |> Shell.openDialog shell)
-                  menuItem "xl-menu-save-as" "Save as..." None (fun () -> XlUi.saveFileDialog (currentPath.Value |> Option.defaultValue "") writeTo |> Shell.openDialog shell) ] }
-        fileMenu :: (XlUi.menus shellState actions |> List.tail)
+        let baseMenus = XlUi.menus shellState actions
+        let fileMenu = List.head baseMenus
+        let otherMenus = List.tail baseMenus
+        { fileMenu with
+            Items =
+                [ menuItemShortcut "xl-menu-open" "Open..." "Ctrl+O" None openWorkbook
+                  menuItemShortcut "xl-menu-save" "Save" "Ctrl+S" None saveWorkbook
+                  menuItem "xl-menu-save-as" "Save as..." None saveAs ] @ fileMenu.Items }
+        :: otherMenus
     let toolbarRows = XlUi.toolbarRows shellState actions
 
-    let formulaBar () =
-        heightBox 30.0
-            (Ui.surfaceBox (fun x y w h -> [ FillRect(rect x y w h, Color.rgb 248uy 249uy 250uy); Cmd.Line(vec2 x (y + h - 1.0), vec2 (x + w) (y + h - 1.0), Color.rgb 218uy 220uy 224uy, 1.0<px>) ])
-                (padXY 8.0 3.0
-                    (rowA MStart CCenter 8.0
-                        [ sizedBox 72.0 22.0 (Ui.surfaceBox (fun x y w h -> Ui.face Ui.theme Ui.Well x y w h Ui.radius) (padXY 6.0 3.0 (textf 12.0 Ui.P.text false (fun () -> EH.activeCellRef st))))
-                          expanded 1 (Ui.surfaceBox (fun x y w h -> Ui.face Ui.theme Ui.Well x y w h Ui.radius) (padXY 8.0 3.0 (textf 12.0 Ui.P.text false (fun () -> EH.formulaText st)))) ])))
-
-    let sheetTabs () =
-        heightBox 28.0
-            (Ui.surfaceBox (fun x y w h -> [ FillRect(rect x y w h, Color.rgb 248uy 249uy 250uy); Cmd.Line(vec2 x y, vec2 (x + w) y, Color.rgb 218uy 220uy 224uy, 1.0<px>) ])
-                (padXY 8.0 3.0
-                    (rowA MStart CCenter 6.0
-                        [ for i in 0 .. st.SheetNames.Value.Length - 1 do
-                            let idx = i
-                            yield
-                                clickable (fun () -> EH.switchSheet st idx)
-                                    (Ui.surfaceBox (fun x y w h -> if st.ActiveSheet.Value = idx then [ FillRoundedRect(rect x y w h, 4.0<px>, Color.rgb 232uy 245uy 233uy) ] else [])
-                                        (padXY 10.0 3.0 (text 12.0 Ui.P.text st.SheetNames.Value.[i])))
-                          yield clickable actions.InsertSheet (padXY 8.0 3.0 (text 13.0 Ui.P.text "+")) ])))
-
     let workspace () =
-        columnA MStart CStretch 0.0
-            [ formulaBar ()
-              expanded 1
-                (canvasFill (fun x y w h ->
-                    st.VisibleWidth.Value <- w
-                    st.VisibleHeight.Value <- h
-                    [ Cmd.Clip([ MoveTo(vec2 x y); LineTo(vec2 (x + w) y); LineTo(vec2 (x + w) (y + h)); LineTo(vec2 x (y + h)); Close ], NonZero,
-                        [ Cmd.Group(Matrix3x2.translate x y, 1.0, EH.renderGrid st w h) ]) ]))
-                |> pointerRegion (fun kind x y -> EH.handlePointer st st.VisibleWidth.Value st.VisibleHeight.Value kind x y)
-                |> fun area ->
-                    area.OnScroll <- Some(fun dy -> EH.scrollBy st 0.0 (-dy))
-                    area
-              sheetTabs ()
-              heightBox 22.0 (padXY 8.0 3.0 (textf 11.5 Ui.P.dim false (fun () -> status.Value + "   " + shellState.SelectionSummary()))) ]
+        let gridId = Focus.newId ()
+        let address = signal (EH.activeCellRef st)
+        effect (fun () -> address.Value <- EH.activeCellRef st) |> ignore
+        effect (fun () -> formula.Value <- modelFormula.Value) |> ignore
+
+        let mutable focusGrid = ignore
+        let submitFormula tab shift =
+            batch (fun () ->
+                commitFormula ()
+                let r, c = EH.focusCell (EH.activeModel st)
+                if tab then EH.setFocus st r (c + (if shift then -1 else 1))
+                else EH.setFocus st (r + 1) c)
+            focusGrid ()
+        let cancelFormula () =
+            batch (fun () ->
+                EH.cancelEdit st
+                formula.Value <- modelFormula.Peek())
+            focusGrid ()
+        let keypadText sym =
+            if sym >= 0xffaau && sym <= 0xffb9u && sym <> 0xffacu then
+                Some (string (char (sym - 0xff80u)))
+            else None
+        let clipboardKey sym ctrl alt selected insert =
+            if not ctrl || alt then false else
+            match sym with
+            | 0x63u | 0x43u | 0x78u | 0x58u ->
+                selected () |> Option.iter (fun text ->
+                    match Wisp.OfficeClipboard.writeText text with
+                    | Ok _ when sym = 0x78u || sym = 0x58u -> insert ""
+                    | Ok _ -> ()
+                    | Error message -> status.Value <- "Clipboard: " + message)
+                true
+            | 0x76u | 0x56u ->
+                match Wisp.OfficeClipboard.readText () with
+                | Ok contents -> insert (contents.Text.ReplaceLineEndings(" "))
+                | Error message -> status.Value <- "Clipboard: " + message
+                true
+            | _ -> false
+        let entryKey sym ctrl alt selected insert =
+            if ctrl || alt then clipboardKey sym ctrl alt selected insert
+            else
+                match keypadText sym with
+                | Some text -> insert text; true
+                | None -> false
+
+        let formulaEntry =
+            Tk.entryWithKeys 32 formula (fun () -> false)
+                (fun sym shift ctrl alt selected insert ->
+                    match sym with
+                    | 0xff0du | 0xff8du when not (ctrl || alt) -> submitFormula false shift; true
+                    | 0xff1bu when not (ctrl || alt) -> cancelFormula (); true
+                    | _ -> entryKey sym ctrl alt selected insert)
+                commitFormula
+        let resetAddress () = address.Value <- EH.activeCellRef st
+        let goToAddress () =
+            let model = EH.activeModel st
+            match M.parseCellRef (address.Peek().Trim().Replace("$", "")) with
+            | Some (r, c) when r < model.RowCount && c < model.ColCount ->
+                EH.setFocus st r c
+                resetAddress ()
+                status.Value <- "Ready"
+                focusGrid ()
+            | _ -> status.Value <- sprintf "Invalid cell address: %s" (address.Peek())
+        let addressEntry =
+            Tk.entryWithKeys 9 address (fun () -> false)
+                (fun sym _ ctrl alt selected insert ->
+                    match sym with
+                    | 0xff0du | 0xff8du when not (ctrl || alt) -> goToAddress (); true
+                    | 0xff1bu when not (ctrl || alt) -> focusGrid (); true
+                    | _ -> entryKey sym ctrl alt selected insert)
+                resetAddress
+        let focusFormula () =
+            formulaEntry.Control.Focus()
+            // Start F2 or keyboard entry at the end of the newly loaded cell text.
+            match Focus.binding with
+            | Some (RawBinding sink) -> sink.KeyDown(0, 0xff57u, false, false, false) |> ignore
+            | _ -> ()
+        let inputText text =
+            if not (String.IsNullOrEmpty text) then
+                let r, c = EH.focusCell (EH.activeModel st)
+                EH.startEditing st r c (Some text)
+                focusFormula ()
+        let gridKey key shift ctrl alt =
+            let handled = EH.handleKey st { Key = key; Shift = shift; Ctrl = ctrl; Alt = alt }
+            if key = "F2" && handled then focusFormula ()
+            if ctrl && not alt && (key = "c" || key = "x" || key = "v") then
+                status.Value <- st.ClipboardStatus.Peek()
+            handled
+        let press sym shift ctrl alt =
+            let special =
+                match sym with
+                | 0xff08u -> "Backspace" | 0xff0du | 0xff8du -> "Enter" | 0xff1bu -> "Escape"
+                | 0xff51u | 0xff96u -> "ArrowLeft" | 0xff53u | 0xff98u -> "ArrowRight"
+                | 0xff52u | 0xff97u -> "ArrowUp" | 0xff54u | 0xff99u -> "ArrowDown"
+                | 0xff50u | 0xff95u -> "Home" | 0xff57u | 0xff9cu -> "End"
+                | 0xff55u | 0xff9au -> "PageUp" | 0xff56u | 0xff9bu -> "PageDown"
+                | 0xffffu | 0xff9fu -> "Delete" | 0xffbfu -> "F2"
+                | _ -> ""
+            if special <> "" then gridKey special shift ctrl alt
+            elif ctrl && not alt && ((sym >= 0x41u && sym <= 0x5au) || (sym >= 0x61u && sym <= 0x7au)) then
+                gridKey (string (Char.ToLowerInvariant (char sym))) shift ctrl alt
+            elif ctrl || alt then false
+            elif sym >= 0x20u && sym <= 0xffu then inputText (string (char sym)); true
+            elif sym >>> 24 = 1u && Text.Rune.IsValid(int (sym &&& 0xffffffu)) then
+                inputText (Char.ConvertFromUtf32(int (sym &&& 0xffffffu))); true
+            else
+                match keypadText sym with
+                | Some text -> inputText text; true
+                | None -> false
+        let gridSink =
+            { new IRawInputSink with
+                member _.KeyDown(_, sym, shift, ctrl, alt) = press sym shift ctrl alt
+                member _.KeyUp(_, _, _, _, _) = ()
+                member _.TextInput text = inputText text
+                member _.Blur() = () }
+        focusGrid <- fun () -> Focus.focusRaw gridId gridSink
+        onCleanup (fun () -> if Focus.currentId.Peek() = gridId then Focus.blur ())
+        let grid =
+            canvasFill (fun x y w h ->
+                [ FillRect(rect x y w h, Color.white)
+                  Cmd.Clip([ MoveTo(vec2 x y); LineTo(vec2 (x + w) y); LineTo(vec2 (x + w) (y + h)); LineTo(vec2 x (y + h)); Close ], NonZero,
+                    [ Cmd.Group(Matrix3x2.translate x y, 1.0, EH.renderGrid st w h) ]) ])
+        grid.OnPointer <- Some(fun kind x y ->
+            if kind = Down then focusGrid ()
+            EH.handlePointer st grid.Size.W grid.Size.H kind x y)
+        grid.OnScroll <- Some(fun dy -> EH.scrollBy st 0.0 (-dy))
+        grid.TabFocus <- Some(gridId, fun () -> focusGrid (); true)
+        let entryId (entry: Tk.EntryControl) = entry.Control.Element.TabFocus |> Option.map fst
+        let formulaId, addressId = entryId formulaEntry, entryId addressEntry
+        grid.OnPreviewKeyDown <- Some(fun _ sym shift ctrl alt ->
+            let focused = Focus.currentId.Peek()
+            let inWorkspace = focused = 0 || focused = gridId || Some focused = formulaId || Some focused = addressId
+            match sym with
+            | 0x6fu | 0x4fu when ctrl && not (shift || alt) && inWorkspace -> openWorkbook (); true
+            | 0x73u | 0x53u when ctrl && not (shift || alt) && inWorkspace -> saveWorkbook (); true
+            | 0xffc2u when not (shift || ctrl || alt) && inWorkspace ->
+                addressEntry.Control.Focus()
+                addressEntry.Select 0 (address.Peek().Length)
+                true
+            | 0xff09u | 0xfe20u when not (ctrl || alt) ->
+                let backwards = shift || sym = 0xfe20u
+                if focused = gridId then gridKey "Tab" backwards false false
+                elif Some focused = formulaId then submitFormula true backwards; true
+                else false
+            | _ when focused = 0 && press sym shift ctrl alt ->
+                if Focus.currentId.Peek() = 0 then focusGrid ()
+                true
+            | _ -> false)
+        let sheetTabs =
+            dyn (fun () -> st.SheetNames.Value) (fun () ->
+                TkMenu.toolbar
+                    [ for i, name in Array.indexed (st.SheetNames.Peek()) do
+                          let sheet = TkForms.radio (fun () -> name) i (fun () -> st.ActiveSheet.Value) (fun () -> false)
+                                          (fun index -> EH.switchSheet st index; focusGrid ())
+                          yield sheet.Element
+                      yield (Tk.button (fun () -> "+") (fun () -> false) (fun () -> commitFormula (); actions.InsertSheet ())).Element ])
+        let formulaBar =
+            TkMenu.toolbar
+                [ addressEntry.Control.Element
+                  TkSurface.label (fun () -> "fx")
+                  expanded 1 formulaEntry.Control.Element ]
+        let statusBar =
+            TkMenu.statusBar
+                [ { Text = (fun () -> status.Value); Width = None }
+                  { Text = shellState.SelectionSummary; Width = Some 190.0 } ]
+        focusGrid ()
+        columnA MStart CStretch 0.0 [ formulaBar; expanded 1 grid; sheetTabs; statusBar ]
 
     let view () = Shell.chrome shell (title ()) menus toolbarRows (workspace ())
 
@@ -455,19 +603,5 @@ let main argv =
         printfn "wrote %s" argv.[i + 1]
         0
     | _ ->
-        Wisp.Host.keyHandler.Value <- fun kc shift ctrl alt ->
-            if ctrl && (kc = 31 || kc = 39) then
-                match KeyMap.translate kc shift with
-                | Some k when k = "s" || k = "S" -> match currentPath.Value with Some p -> writeTo p | None -> XlUi.saveFileDialog "" writeTo |> Shell.openDialog shell
-                | Some k when k = "o" || k = "O" -> XlUi.openFileDialog loadFromPath |> Shell.openDialog shell
-                | _ -> ()
-            else
-                match KeyMap.translate kc shift with
-                | Some key ->
-                    EH.handleKey st { Key = key; Shift = shift; Ctrl = ctrl; Alt = alt } |> ignore
-                    if ctrl && not alt && (key.Equals("c", StringComparison.OrdinalIgnoreCase) || key.Equals("x", StringComparison.OrdinalIgnoreCase) || key.Equals("v", StringComparison.OrdinalIgnoreCase)) && st.EditingCell.Value.IsNone then
-                        status.Value <- st.ClipboardStatus.Value
-                    Scheduler.requestFrame ()
-                | None -> ()
         Wisp.Host.run "wisp-spreadsheet" appW appH view
         0

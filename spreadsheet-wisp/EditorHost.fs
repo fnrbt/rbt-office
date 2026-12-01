@@ -1,6 +1,7 @@
 module Rbt.SpreadsheetWisp.EditorHost
 
 open System
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 
@@ -72,11 +73,14 @@ let activeSheetName (st: EditorState) =
     if idx >= 0 && idx < names.Length then names.[idx] else "Sheet1"
 
 let private install (st: EditorState) (wb: Workbook.Workbook) =
-    st.Workbook.Value <- wb
-    let entries = wb.SheetOrder |> List.map (fun id -> wb.Sheets.[id]) |> List.toArray
-    st.Sheets.Value <- entries |> Array.map (fun s -> s.Model)
-    st.SheetNames.Value <- entries |> Array.map (fun s -> s.Name)
-    st.ActiveSheet.Value <- max 0 (Workbook.sheetIndex wb.ActiveSheet wb)
+    batch (fun () ->
+        st.Workbook.Value <- wb
+        let entries = wb.SheetOrder |> List.map (fun id -> wb.Sheets.[id]) |> List.toArray
+        st.Sheets.Value <- entries |> Array.map (fun s -> s.Model)
+        let names = st.SheetNames.Peek()
+        if names.Length <> entries.Length || not (Array.forall2 (fun name (sheet: Workbook.Sheet) -> name = sheet.Name) names entries) then
+            st.SheetNames.Value <- entries |> Array.map (fun s -> s.Name)
+        st.ActiveSheet.Value <- max 0 (Workbook.sheetIndex wb.ActiveSheet wb))
 
 let replaceWorkbook (st: EditorState) wb =
     st.Session.Replace(wb, markSaved = true)
@@ -742,5 +746,35 @@ let scrollBy st dx dy =
     st.ScrollX.Value <- max 0.0 (st.ScrollX.Peek() + dx)
     st.ScrollY.Value <- max 0.0 (st.ScrollY.Peek() + dy)
 
+let private selectionCommands (model: M.SpreadsheetModel) viewport =
+    let model = M.applyFilterRowHeights model
+    let r1, c1, r2, c2, range =
+        match model.Selection with
+        | M.Range (sr, sc, er, ec) -> min sr er, min sc ec, max sr er, max sc ec, true
+        | M.SingleCell (r, c) ->
+            match M.findMergedCell { Row = r; Col = c } model with
+            | Some merge -> merge.StartRow, merge.StartCol, merge.EndRow, merge.EndCol, false
+            | None -> r, c, r, c, false
+    let x, y = L.columnX model viewport c1, L.rowY model viewport r1
+    let bounds : L.Rect =
+        { X = x; Y = y
+          Width = L.columnX model viewport (c2 + 1) - x
+          Height = L.rowY model viewport (r2 + 1) - y }
+    if bounds.Width <= 0.0 || bounds.Height <= 0.0 then [] else
+    [ for zone in [ L.BodyZone; L.FrozenRowsZone; L.FrozenColsZone; L.FrozenCornerZone ] do
+          let clip = L.viewportClipFor model viewport zone
+          let right, bottom = clip.X + clip.Width, clip.Y + clip.Height
+          let r = L.toViewportRect viewport zone bounds
+          if clip.Width > 0.0 && clip.Height > 0.0 && r.X < right && r.Y < bottom
+             && r.X + r.Width > clip.X && r.Y + r.Height > clip.Y then
+              let path = [ MoveTo(vec2 clip.X clip.Y); LineTo(vec2 right clip.Y)
+                           LineTo(vec2 right bottom); LineTo(vec2 clip.X bottom); Close ]
+              let box = rect r.X r.Y r.Width r.Height
+              yield Cmd.Clip(path, NonZero,
+                  [ if range then yield FillRect(box, Color.rgba 33uy 115uy 70uy 24uy)
+                    yield StrokeRect(box, Color.rgb 33uy 115uy 70uy, 2.0<px>) ]) ]
+
 let renderGrid st width height =
-    GR.commands (activeModel st) (viewportOf st width height)
+    let model = activeModel st
+    let viewport = viewportOf st width height
+    GR.commands model viewport @ selectionCommands model viewport
