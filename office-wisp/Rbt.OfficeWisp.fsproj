@@ -4,13 +4,14 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <FSharpCoreImplicitPackageVersion>10.1.402</FSharpCoreImplicitPackageVersion>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Clipboard.fs" />
     <Compile Include="OfficeShell.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Rbt.Wisp" Version="$(RbtWispPackageVersion)" />
+    <PackageReference Include="Rbt.Wisp.Tk86" Version="$(RbtWispPackageVersion)" />
     <ProjectReference Include="../src/OfficeUi/Rbt.OfficeUi.fsproj" />
     <PackageReference Include="Rbt.Renderer" Version="$(RbtRendererPackageVersion)" />
   </ItemGroup>

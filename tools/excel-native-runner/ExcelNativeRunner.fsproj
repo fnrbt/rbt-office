@@ -16,7 +16,6 @@
     <ProjectReference Include="../../src/Spreadsheet/Rbt.Spreadsheet.fsproj" />
     <ProjectReference Include="../../office-wisp/spreadsheet-native/Rbt.SpreadsheetNative.fsproj" />
     <ProjectReference Include="../../office-wisp/Rbt.OfficeWisp.fsproj" />
-    <PackageReference Include="Rbt.Wisp" Version="$(RbtWispPackageVersion)" />
     <PackageReference Include="Rbt.Renderer" Version="$(RbtRendererPackageVersion)" />
   </ItemGroup>
 </Project>

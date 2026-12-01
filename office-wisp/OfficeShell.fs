@@ -1,20 +1,20 @@
 module Wisp.OfficeShell
 
-// The Wisp backend for the Office UI abstraction. Renders Rbt.Office.Ui specs (menus, toolbars,
-// dialogs) to Wisp `Element`s, atrium-themed — the `wisp + fableui` replacement for the Composit
-// `OfficeShell`. The specs and the apps are untouched; this is just a new renderer behind the seam.
-// FableUI is the same SolidJS-style model as Wisp, so this is written in the natural signal/effect
-// style rather than the old rebuild-the-tree way.
-
+// Render the shared Office specs with the retained classic Tk controls.
+open System
+open System.Globalization
 open System.Collections.Generic
 open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 open Rbt.Office.Ui
 
-module Ui = Wisp.Atrium
+module Tk = Wisp.Tk86Controls
+module Forms = Wisp.Tk86Forms
+module Menus = Wisp.Tk86Menus
+module Surface = Wisp.Tk86Surfaces
+module Editors = Wisp.Tk86Editors
 
-// ── shell state (Wisp-native: the open menu + the active dialog + its field signals) ──
 type ShellState =
     { OpenMenu: Signal<int>
       Dialog: RefSignal<DialogSpec option>
@@ -25,198 +25,337 @@ let create () : ShellState =
     { OpenMenu = signal -1; Dialog = refSignal None; ActiveTab = signal 0; Fields = Dictionary() }
 
 let openDialog (st: ShellState) (spec: DialogSpec) =
-    st.Fields.Clear()
-    st.ActiveTab.Value <- 0
-    for f in spec.Fields @ (spec.Tabs |> List.collect snd) do st.Fields.[f.Id] <- signal f.Initial
-    // (Bumped after an action that keeps the dialog open: computed fields show what it changed.)
-    st.Fields.["__revision"] <- signal "0"
-    st.Dialog.Value <- Some spec
+    batch (fun () ->
+        st.Fields.Clear()
+        st.ActiveTab.Value <- 0
+        for f in spec.Fields do st.Fields[f.Id] <- signal f.Initial
+        for _, fields in spec.Tabs do
+            for f in fields do st.Fields[f.Id] <- signal f.Initial
+        st.Dialog.Value <- Some spec)
 
 let closeDialog (st: ShellState) =
-    // Removed text fields must not keep consuming the editor's keyboard input.
-    Focus.blur()
+    // The Tk shell disposes the panel and restores its saved focus.
     st.Dialog.Value <- None
 
-let private fieldSig (st: ShellState) (f: DialogField) =
-    match st.Fields.TryGetValue f.Id with
-    | true, s -> s
-    | _ -> let s = signal f.Initial in st.Fields.[f.Id] <- s; s
-
-let private currentMap (st: ShellState) : Map<string, string> =
+let private currentMap (st: ShellState) =
     st.Fields |> Seq.map (fun kv -> kv.Key, kv.Value.Value) |> Map.ofSeq
 
-let private parseHex (s: string) : Color =
-    let h = s.TrimStart('#')
-    try
-        if h.Length >= 6 then Color.rgb (System.Convert.ToByte(h.Substring(0, 2), 16)) (System.Convert.ToByte(h.Substring(2, 2), 16)) (System.Convert.ToByte(h.Substring(4, 2), 16))
-        else Ui.P.mute
-    with _ -> Ui.P.mute
+let private enabled () = false // Tk takes a "disabled" predicate.
+let private invariant = CultureInfo.InvariantCulture
+let private number (s: string) =
+    match Decimal.TryParse(s, NumberStyles.Float, invariant) with
+    | true, v -> Some v
+    | _ -> None
+let private rgb (s: string) =
+    if isNull s || not (s.StartsWith '#') then 0xffffff else
+    match Int32.TryParse(s.AsSpan(1), NumberStyles.HexNumber, invariant) with
+    | true, n -> n &&& 0xffffff
+    | _ -> 0xffffff
+let private colorControl get set =
+    Forms.colorChooser (get >> rgb) enabled (sprintf "#%06X" >> set)
 
-// ── menus: convert the Office spec to the atrium menu and reuse Ui.menuBar/menuOverlay ──
-let private toMenu (m: MenuSpec) : Ui.Menu =
-    { Title = m.Label
-      Items =
-        m.Items
-        |> List.map (fun it ->
-            let enabled () = it.IsEnabled |> Option.map (fun f -> f ()) |> Option.defaultValue true
-            { Ui.Label = it.Label
-              Ui.Action = (fun () -> if enabled () then it.Action ())
-              Ui.Checked = it.IsChecked
-              Ui.Shortcut = it.Shortcut }) }
+// Tk entries and checkbuttons edit signals; Office owns the authoritative value
+// (including normalization and edits made by other controls).
+let private bound get change =
+    let value = signal (untrack get)
+    let mutable previous = value.Peek()
+    let sync v =
+        previous <- v
+        value.Value <- v
+    effect (fun () -> sync (get ())) |> ignore
+    effect (fun () ->
+        let v = value.Value
+        if v <> previous then
+            untrack (fun () -> change v; sync (get ()))) |> ignore
+    value
 
-// ── toolbar controls ──
-let private tbButton (b: ButtonSpec) : Element =
-    let enabled () = b.IsEnabled |> Option.map (fun f -> f ()) |> Option.defaultValue true
-    let active () = b.IsActive |> Option.map (fun f -> f ()) |> Option.defaultValue false
-    // active-state in the paint (re-read each frame) rather than `dyn` — a dyn whose key reads no
-    // signal (an always-inactive button) isn't built during a one-shot render.
-    clickable (fun () -> if enabled () then b.Action ())
-        (Ui.surfaceBox
-            (fun x y w h -> if active () then [ FillRoundedRect(rect x y w h, Ui.radius * 1.0<px>, Ui.P.sel) ] else [])
-            (padXY 9.0 5.0 (text 12.5 Ui.P.text b.Label)))
+let private label s = Surface.label (fun () -> s)
+let private choices (options: ChoiceSpec list) : Forms.Choice array =
+    options |> List.map (fun o -> { Forms.Value = o.Value; Forms.Label = o.Label; Forms.Enabled = o.IsEnabled }) |> List.toArray
 
-let private chevronDown : Element =
-    canvas 10.0 12.0 (fun x y _ _ -> [ Group(Matrix3x2.translate x y, 1.0, Ui.Glyph.down 10.0 Ui.P.dim) ])
+let private numeric columns lo hi get changed =
+    let minimum = lo |> Option.bind number |> Option.defaultValue Decimal.MinValue
+    let maximum = hi |> Option.bind number |> Option.defaultValue Decimal.MaxValue
+    Forms.spinbox columns minimum maximum 1M
+        (fun () -> get () |> number |> Option.defaultValue (max minimum (min maximum 0M)))
+        enabled (fun n -> changed (n.ToString(invariant)))
 
-let private tbSelect (s: SelectSpec) : Element =
-    let cycle () =
-        let opts = s.Options () |> List.filter (fun item -> item.IsEnabled)
-        if not opts.IsEmpty then
-            let i = opts |> List.tryFindIndex (fun o -> o.Value = s.Value ()) |> Option.defaultValue -1
-            s.Action opts.[(i + 1) % opts.Length].Value
-    let label () =
-        let v = s.Value ()
-        s.Options () |> List.tryFind (fun o -> o.Value = v) |> Option.map (fun o -> o.Label) |> Option.defaultValue v
-    clickable cycle
-        (Ui.surfaceBox (fun x y w h -> Ui.face Ui.theme Ui.Control x y w h Ui.radius)
-            (padXY 8.0 4.0 (rowA MStart CCenter 6.0 [ sizedBox 84.0 16.0 (textf 12.0 Ui.P.text false label); chevronDown ])))
+let private toMenu (m: MenuSpec) =
+    let item (it: MenuItemSpec) =
+        // Office shortcuts are hints; dispatch belongs to the active editor.
+        let hint text : Menus.Shortcut =
+            { Text = text; KeySym = UInt32.MaxValue; Shift = false; Ctrl = false; Alt = false }
+        let l = { Menus.label it.Label with Enabled = defaultArg it.IsEnabled (fun () -> true); Shortcut = Option.map hint it.Shortcut }
+        match it.IsChecked with
+        | None -> Menus.Command(l, it.Action)
+        | Some get ->
+            let checked' = signal (get ())
+            effect (fun () -> checked'.Value <- get ()) |> ignore
+            Menus.Check(l, checked', fun _ -> it.Action (); checked'.Value <- get ())
+    Menus.menu { Menus.label m.Label with Underline = Some 0 } (List.map item m.Items)
 
-let private tbInput (i: InputSpec) : Element =
-    match i.Kind with
-    | ColorInput ->
-        Ui.surfaceBox (fun x y w h -> Ui.face Ui.theme Ui.Well x y w h Ui.radius)
-            (padXY 4.0 4.0 (canvas 24.0 12.0 (fun x y _ _ -> [ FillRoundedRect(rect (x + 1.0) (y + 1.0) 22.0 10.0, 2.0<px>, parseHex (i.Value ())) ])))
-    | _ ->
-        sizedBox 60.0 24.0
-            (Ui.surfaceBox (fun x y w h -> Ui.face Ui.theme Ui.Well x y w h Ui.radius)
-                (padXY 8.0 4.0 (textf 12.0 Ui.P.text false (fun () -> i.Value ()))))
+// Office toolbars and action rows can be wider than a tiled wm2 window. Keep
+// every control at its Tk requested size and wrap instead of clipping commands.
+let private flow gap (children: Element list) =
+    let row = rowA MStart CCenter gap children
+    row.LayoutFn <- fun e c ->
+        let mutable x, y, lineH, width, first = 0., 0., 0., 0., 0
+        let finishLine last =
+            for j = first to last do
+                let child = e.Children[j]
+                child.Y <- y + floor ((lineH - child.Size.H) / 2.)
+        for i = 0 to e.Children.Count - 1 do
+            let child = e.Children[i]
+            child.Layout(BoxConstraints.loose c.MaxW c.MaxH)
+            if i > first && x + child.Size.W > c.MaxW then
+                finishLine (i-1)
+                y <- y + lineH + gap
+                first <- i
+                x <- 0.
+                lineH <- 0.
+            child.X <- x
+            x <- x + child.Size.W
+            width <- max width x
+            x <- x + gap
+            lineH <- max lineH child.Size.H
+        finishLine (e.Children.Count-1)
+        e.Size <- BoxConstraints.constrain c { W = width; H = y + lineH }
+    row
 
-let private tbControl = function
-    | ToolbarButton b -> tbButton b
-    | ToolbarSelect s -> tbSelect s
-    | ToolbarInput i -> tbInput i
-    | ToolbarSeparator -> canvas 9.0 24.0 (fun x y _ _ -> [ FillRect(rect (x + 4.0) (y + 4.0) 1.0 16.0, Ui.P.border) ])
+let private beforePress action (el: Element) =
+    let original = el.OnPointer
+    el.OnPointer <- Some(fun kind x y ->
+        if kind = Down then action ()
+        original |> Option.iter (fun f -> f kind x y))
+    el
 
-let toolbar (rows: ToolbarRowSpec list) : Element =
-    columnA MStart CStretch 0.0
-        [ for r in rows -> heightBox 38.0 (padXY Ui.pad 0.0 (rowA MStart CCenter 6.0 (r.Controls |> List.map tbControl))) ]
+let private toolbarView overlays hint (rows: ToolbarRowSpec list) =
+    let control = function
+        | ToolbarButton b ->
+            let disabled () = b.IsEnabled |> Option.exists (fun f -> not (f ()))
+            let button =
+                match b.IsActive with
+                | None -> Tk.button (fun () -> b.Label) disabled b.Action
+                | Some get ->
+                    let active = bound get (fun _ -> b.Action ())
+                    Tk.checkbutton (fun () -> b.Label) disabled active
+            let el = button.Element |> beforePress (fun () -> if not (disabled ()) then Focus.blur ())
+            match b.Tooltip with
+            | Some message -> Surface.statusHint hint message el
+            | None -> el
+        | ToolbarSelect s ->
+            let options = (fun () -> choices (s.Options ()))
+            let columns = options () |> Array.fold (fun w o -> max w o.Label.Length) 1 |> min 16
+            (Forms.select overlays columns options s.Value enabled s.Action).Element
+        | ToolbarInput i ->
+            match i.Kind with
+            | ColorInput -> (colorControl i.Value i.Action).Element
+            | NumberInput -> (numeric 4 i.Min i.Max i.Value i.Action).Control.Element
+            | TextInput -> (Tk.entry 12 (bound i.Value i.Action) enabled).Control.Element
+        | ToolbarSeparator -> Menus.toolbarSeparator ()
+    columnA MStart CStretch 0.
+        [ for r in rows -> Menus.toolbar [ flow 3. (List.map control r.Controls) ] ]
 
-// ── dialog fields ──
-let private radioRow (sg: Signal<string>) (changed: string -> unit) (o: ChoiceSpec) : Element =
-    let ring = { Width = 1.0<px>; Cap = Round; Join = RoundJoin; Paint = Solid Ui.P.border; DashArray = []; DashOffset = 0.0<px>; MiterLimit = 4.0 }
-    clickable (fun () -> if o.IsEnabled then changed o.Value)
-        (rowA MStart CCenter 7.0
-            [ canvas 14.0 14.0 (fun x y _ _ ->
-                [ StrokeRoundedRect(rect (x + 2.0) (y + 2.0) 10.0 10.0, 5.0<px>, ring) ]
-                @ (if sg.Peek() = o.Value then [ FillRoundedRect(rect (x + 4.5) (y + 4.5) 5.0 5.0, 2.5<px>, Ui.P.accent) ] else []))
-              text 12.5 Ui.P.text o.Label ])
+let toolbar rows : Element =
+    anchoredOverlayHost (fun overlays -> toolbarView overlays (signal "") rows)
 
-let private selectChip (sg: Signal<string>) (changed: string -> unit) (opts: ChoiceSpec list) : Element =
-    let cycle () =
-        let opts = opts |> List.filter (fun choice -> choice.IsEnabled)
-        if not opts.IsEmpty then
-            let i = opts |> List.tryFindIndex (fun o -> o.Value = sg.Peek()) |> Option.defaultValue -1
-            changed opts.[(i + 1) % opts.Length].Value
-    clickable cycle
-        (Ui.surfaceBox (fun x y w h -> Ui.face Ui.theme Ui.Control x y w h Ui.radius)
-            (padXY 8.0 5.0 (rowA MStart CCenter 8.0
-                [ expanded 1 (textf 12.0 Ui.P.text false (fun () -> opts |> List.tryFind (fun o -> o.Value = sg.Value) |> Option.map (fun o -> o.Label) |> Option.defaultValue (sg.Value)))
-                  chevronDown ])))
+let private clipboard : Editors.TextClipboard =
+    { Read = fun () -> Wisp.OfficeClipboard.readText () |> Result.toOption |> Option.map (fun v -> v.Text)
+      Write = fun s -> Wisp.OfficeClipboard.writeText s |> ignore }
 
-let private renderField (st: ShellState) (f: DialogField) : Element =
-    let sg = fieldSig st f
-    let kind, update =
-        match f.Kind with
-        | DialogUpdatingField (kind, update) -> kind, Some update
-        | kind -> kind, None
-    let changed value =
-        match update with
-        | None -> sg.Value <- value
-        | Some update ->
-            for KeyValue(id, text) in update (currentMap st) value do
-                match st.Fields.TryGetValue id with
-                | true, target when target.Peek() <> text -> target.Value <- text
-                | _ -> ()
-    let labeled (control: Element) = rowA MStart CCenter Ui.gap [ sizedBox 124.0 18.0 (Ui.labelDim f.Label); expanded 1 control ]
-    match kind with
-    | DialogUpdatingField _ -> failwith "Nested dialog update is not supported"
-    | DialogSectionHeader -> columnA MStart CStretch 4.0 [ textBold 12.5 Ui.P.text f.Label; Ui.divider () ]
-    | DialogStatusField -> labeled (textf 12.0 Ui.P.dim false (fun () -> sg.Value))
-    | DialogTextField ph -> labeled (Ui.textField sg ph (fun _ -> changed (sg.Peek())))
-    | DialogNumberField _ -> labeled (sizedBox 90.0 27.0 (Ui.textField sg "" (fun _ -> changed (sg.Peek()))))
-    | DialogTextAreaField (ph, lines) -> labeled (heightBox (float (max 2 lines) * 18.0 + 12.0) (Ui.textField sg ph (fun _ -> changed (sg.Peek()))))
-    | DialogCheckboxField ->
-        rowA MStart CCenter Ui.gap
-            [ Ui.checkbox (fun () -> sg.Peek() = "true") (fun () -> changed (if sg.Peek() = "true" then "false" else "true"))
-              text 12.5 Ui.P.text f.Label ]
-    | DialogSelectField opts -> labeled (selectChip sg changed opts)
-    | DialogRadioField opts -> labeled (columnA MStart CStretch 4.0 [ for o in opts -> radioRow sg changed o ])
-    | DialogColorField ->
-        labeled (Ui.surfaceBox (fun x y w h -> Ui.face Ui.theme Ui.Well x y w h Ui.radius)
-            (padXY 5.0 4.0 (canvas 40.0 14.0 (fun x y _ _ -> [ FillRoundedRect(rect x y 40.0 14.0, 2.0<px>, parseHex (sg.Peek())) ]))))
-    | DialogSliderField (mn, mx) ->
-        labeled (rowA MStart CCenter 8.0
-            [ Ui.slider 150.0 mn mx (fun () -> (try float (sg.Peek()) with _ -> mn)) (fun v -> changed (sprintf "%g" v))
-              sizedBox 40.0 16.0 (textf 12.0 Ui.P.text false (fun () -> sg.Value)) ])
-    | DialogComputedField compute -> labeled (dyn (fun () -> compute (currentMap st)) (fun () -> Ui.wrapText 12.0 Ui.P.dim (compute (currentMap st))))
+// Limit a readout by pixel width, not character count; preserve line breaks in
+// previews such as pivot results and macro output.
+let private wrapped width (get: unit -> string) =
+    Surface.label (fun () ->
+        let s = get ()
+        if Wisp.Tk86Raster.textWidth s <= width then s else
+        let lines = ResizeArray<string>()
+        for line in s.ReplaceLineEndings("\n").Split('\n') do
+            let mutable start, i, advance, lastSpace = 0, 0, 0, -1
+            while i < line.Length do
+                let scalar = if Char.IsSurrogatePair(line, i) then Char.ConvertToUtf32(line, i) else int line[i]
+                let glyph = Wisp.Tk86Raster.glyphWidth scalar
+                if i > start && advance + glyph > width then
+                    let stop = if lastSpace > start then lastSpace else i
+                    lines.Add(line.Substring(start, stop - start))
+                    start <- if stop = i then i else stop + 1
+                    i <- start
+                    advance <- 0
+                    lastSpace <- -1
+                else
+                    if Char.IsWhiteSpace(line, i) then lastSpace <- i
+                    advance <- advance + glyph
+                    i <- i + (if scalar > 65535 then 2 else 1)
+            lines.Add(line.Substring start)
+        String.Join("\n", lines))
 
-let private dialogView (st: ShellState) (spec: DialogSpec) : Element =
-    let fieldsView (fields: DialogField list) = columnA MStart CStretch 10.0 [ for f in fields -> renderField st f ]
+let private dialogPanel overlays (st: ShellState) (spec: DialogSpec) =
+    let revision = signal 0
+    let valid = ResizeArray<unit -> bool>()
+    let primary () = spec.Buttons |> List.tryFind (fun b -> b.IsPrimary)
+    let disabled (b: DialogButton) = b.IsPrimary && valid.Exists(fun f -> not (f ()))
+    let invoke b =
+        if not (disabled b) then
+            let close = b.Action (currentMap st)
+            // Actions may open a different dialog (e.g. drill into a manager).
+            match st.Dialog.Peek() with
+            | Some current when obj.ReferenceEquals(current, spec) ->
+                if close then closeDialog st else revision.Update ((+) 1)
+            | _ -> ()
+    let rec hasFocus (el: Element) =
+        (el.TabFocus |> Option.exists (fun (id,_) -> id = Focus.currentId.Peek())) || el.Children.Exists hasFocus
+    let enter action (control: Tk.Control) =
+        let el = control.Element
+        let previous = el.OnPreviewKeyDown
+        el.OnPreviewKeyDown <- Some(fun k sym shift ctrl alt ->
+            if previous |> Option.exists (fun f -> f k sym shift ctrl alt) then true
+            elif (sym = 0xff0du || sym = 0xff8du) && not (shift || ctrl || alt)
+                 && hasFocus el then
+                action (); true
+            else false)
+        el
+    let submit () = primary () |> Option.iter invoke
+    let renderField (f: DialogField) =
+        let sg = st.Fields[f.Id]
+        let change update v =
+            match update with
+            | None -> sg.Value <- v
+            | Some update ->
+                let values = update (currentMap st) v
+                batch (fun () ->
+                    for KeyValue(id, text) in values do
+                        match st.Fields.TryGetValue id with
+                        | true, field -> field.Value <- text
+                        | _ -> ())
+        let labeled control =
+            if String.IsNullOrEmpty f.Label then control
+            else rowA MStart CCenter 8.
+                    [ fixedWidth 156. (row [wrapped 150 (fun () -> f.Label)]); expanded 1 control ]
+        let placeholder ph (el: Element) =
+            if String.IsNullOrEmpty ph then el else
+            let paint = el.PaintFn
+            let font = Font.regular ()
+            let glyphs = lazy (Text.layout font 12. ph)
+            el.PaintFn <- fun e x y ->
+                let cmds = paint e x y
+                if sg.Peek() <> "" || (el.TabFocus |> Option.exists (fun (id,_) -> id = Focus.currentId.Peek())) then cmds
+                else cmds @ [DrawGlyphs(vec2 (x+5.) (y+4.+Text.ascender font 12.), glyphs.Value, Solid (Color.rgb 112uy 112uy 112uy))]
+            el
+        let rec field kind update =
+            let changed = change update
+            let get () = sg.Value
+            let editSignal () = if Option.isNone update then sg else bound get changed
+            match kind with
+            | DialogUpdatingField(inner, fn) -> field inner (Some fn)
+            | DialogSectionHeader ->
+                Surface.frame Surface.Raised (label f.Label)
+            | DialogStatusField -> labeled (wrapped 350 get)
+            | DialogComputedField compute ->
+                labeled (wrapped 350 (fun () -> revision.Value |> ignore; compute (currentMap st)))
+            | DialogTextField ph ->
+                let entry = Editors.queryFieldWithClipboard clipboard 26 (editSignal ()) enabled (fun _ -> submit ()) (fun () -> closeDialog st)
+                labeled (placeholder ph entry.Control.Element)
+            | DialogTextAreaField(ph, lines) ->
+                let editor = Editors.textEditorWithClipboard clipboard 26 (max 1 lines) (editSignal ()) enabled
+                labeled (placeholder ph editor.Control.Element)
+            | DialogNumberField(lo, hi) ->
+                let spin = numeric 9 lo hi sg.Peek changed
+                // Keep the string draft intact (including blank/mixed values)
+                // while the user types, and expose it immediately to previews.
+                effect (fun () -> spin.Draft.Value <- sg.Value) |> ignore
+                effect (fun () ->
+                    let draft = spin.Draft.Value
+                    if draft <> sg.Peek() then untrack (fun () -> changed draft)) |> ignore
+                valid.Add(fun () -> spin.Draft.Value = "" || spin.Valid ())
+                labeled (row [enter submit spin.Control])
+            | DialogCheckboxField ->
+                let check = bound (fun () -> sg.Value = "true") (fun b -> changed (if b then "true" else "false"))
+                Tk.checkbutton (fun () -> f.Label) enabled check |> enter submit
+            | DialogSelectField opts ->
+                let items = choices opts
+                labeled (Forms.select overlays 20 (fun () -> items) get enabled changed).Element
+            | DialogRadioField opts ->
+                let radio (o: ChoiceSpec) =
+                    (Forms.radio (fun () -> o.Label) o.Value get (fun () -> not o.IsEnabled) changed).Element
+                labeled (columnA MStart CStart 2. (List.map radio opts))
+            | DialogColorField -> labeled (colorControl get changed).Element
+            | DialogSliderField(lo, hi) ->
+                let scale = Forms.scale 150 lo hi (min 1. ((hi-lo)/100.))
+                                (fun () -> get () |> number |> Option.map float |> Option.defaultValue lo)
+                                enabled (sprintf "%g" >> changed)
+                labeled (rowA MStart CCenter 5. [enter submit scale; Surface.label get])
+        field f.Kind None
+    let fields fs = columnA MStart CStretch 5. (List.map renderField fs)
     let body =
-        if not spec.Tabs.IsEmpty then
-            columnA MStart CStretch 12.0
-                [ heightBox 28.0 (Ui.segmented (spec.Tabs |> List.map fst) (fun () -> st.ActiveTab.Peek()) (fun i -> st.ActiveTab.Value <- i))
-                  dyn (fun () -> st.ActiveTab.Value) (fun () -> fieldsView (snd spec.Tabs.[st.ActiveTab.Peek()])) ]
-        else fieldsView spec.Fields
-    let runBtn (b: DialogButton) =
-        let act () =
-            if b.Action (currentMap st) then closeDialog st
-            else
-                match st.Fields.TryGetValue "__revision" with
-                | true, revision -> revision.Value <- string (int (revision.Peek()) + 1)
-                | _ -> ()
-        if b.IsPrimary then Ui.btnPrimary b.Label act else Ui.btn b.Label act
-    Wisp.Widgets.modal (fun () -> closeDialog st)
-        (fixedWidth 470.0
-            (Ui.surfaceBox (fun x y w h -> Ui.modalCmds x y w h 8.0)
-                (padding 20.0
-                    (columnA MStart CStretch 14.0
-                        [ textBold 15.0 Ui.P.text spec.Title
-                          (match spec.Subtitle with Some s -> text 12.0 Ui.P.dim s | None -> Ui.blank ())
-                          Ui.divider ()
-                          body
-                          Ui.divider ()
-                          rowA MEnd CCenter Ui.gap [ for b in spec.Buttons -> runBtn b ] ]))))
+        if spec.Tabs.IsEmpty then fields spec.Fields else
+        let pages : Editors.NotebookPage list =
+            spec.Tabs |> List.mapi (fun i (title, fs) ->
+                { Key = string i; Title = (fun () -> title); Closable = false
+                  Build = fun () -> padding 6. (fields fs) })
+        let tabs = Editors.notebook pages None
+        effect (fun () -> tabs.Active() |> Option.iter (int >> fun i -> st.ActiveTab.Value <- i)) |> ignore
+        tabs.Control.Element
+    let header = Surface.frame Surface.Raised (padXY 8. 4. (columnA MStart CStart 2.
+                    [ yield label spec.Title
+                      match spec.Subtitle with Some s -> yield wrapped 510 (fun () -> s) | _ -> () ]))
+    let buttons =
+        [ for b in spec.Buttons ->
+            let button = Tk.button (fun () -> b.Label) (fun () -> disabled b) (fun () -> invoke b)
+            let el = enter (fun () -> invoke b) button
+            if b.IsPrimary then Surface.frame Surface.Sunken el else el ]
+    let footer = Menus.toolbar [flow 5. buttons]
+    let body = padding 8. body
+    let viewport = scrollView (signal 0.) body
+    // Report the preferred height up the tree when a tab changes, a preview
+    // grows or a color chooser expands. Only oversized forms need scrolling.
+    viewport.SizedByParent <- false
+    viewport.LayoutFn <- fun e c ->
+        body.Layout { c with MinH = 0.; MaxH = 1.e7 }
+        e.Size <- BoxConstraints.constrain c body.Size
+    let card = column [header; viewport; footer]
+    card.LayoutFn <- fun e c ->
+        let w = min 560. c.MaxW
+        let limits = { BoxConstraints.loose w c.MaxH with MinW = w }
+        header.Layout limits
+        footer.Layout limits
+        viewport.Layout { limits with MaxH = max 0. (c.MaxH - header.Size.H - footer.Size.H) }
+        viewport.Y <- header.Size.H
+        footer.Y <- header.Size.H + viewport.Size.H
+        e.Size <- { W = w; H = footer.Y + footer.Size.H }
+    let panel : Menus.Panel =
+        { Content = Surface.frame Surface.Flat card; FocusOrder = []
+          OnAccept = None; OnDismiss = fun () -> closeDialog st }
+    panel
 
-/// Render a dialog spec on its own for headless preview / screenshot tests.
-/// The chrome spec is accepted for parity with the Composit OfficeShell API;
-/// Wisp uses its own Atrium theme for these standalone previews.
+let rec private focusFirst (el: Element) =
+    (el.TabFocus |> Option.exists (fun (_, focus) -> focus ())) || el.Children.Exists focusFirst
+
+let private compose st menus toolbars workspace =
+    anchoredOverlayHost (fun overlays ->
+        Menus.shell (List.map toMenu menus) (fun host ->
+            let hint = signal ""
+            effect (fun () ->
+                match st.Dialog.Value with
+                | Some spec ->
+                    untrack (fun () ->
+                        let mutable card = Unchecked.defaultof<Element>
+                        host.ShowDialog(fun () ->
+                            let panel = dialogPanel overlays st spec
+                            card <- panel.Content
+                            panel)
+                        focusFirst card |> ignore)
+                | None -> host.Dismiss ()) |> ignore
+            columnA MStart CStretch 0.
+                [ toolbarView overlays hint toolbars
+                  expanded 1 workspace
+                  show (fun () -> hint.Value <> "") (fun () ->
+                      Menus.statusBar [{ Text = (fun () -> hint.Value); Width = None }]) ]))
+
+/// A standalone preview uses the same modal, layout and control bindings as the apps.
 let dialogPreview (_chromeSpec: ChromeSpec) (spec: DialogSpec) : Element =
     let st = create ()
     openDialog st spec
-    dialogView st spec
+    compose st [] [] (background Surface.face (Element()))
 
-// ── shell composition: menu bar + toolbar + workspace, with menu/dialog overlays ──
-let chrome (st: ShellState) (title: string) (menus: MenuSpec list) (toolbars: ToolbarRowSpec list) (workspace: Element) : Element =
-    let ms = menus |> List.map toMenu
-    let panel child = Ui.surfaceBox (fun x y w h -> Ui.face Ui.theme Ui.Panel x y w h 0.0) child
-    stack
-        [ Ui.windowSurface
-            (columnA MStart CStretch 0.0
-                [ panel (rowA MStart CCenter 0.0 [ Ui.menuBar st.OpenMenu ms; expanded 1 (Ui.blank ()); padXY Ui.pad 0.0 (textf 11.5 Ui.P.mute false (fun () -> title)) ])
-                  Ui.divider ()
-                  panel (toolbar toolbars)
-                  Ui.divider ()
-                  expanded 1 workspace ])
-          Ui.menuOverlay st.OpenMenu ms
-          show (fun () -> st.Dialog.Value.IsSome) (fun () -> match st.Dialog.Peek() with Some s -> dialogView st s | None -> Ui.blank ()) ]
+let chrome (st: ShellState) (_title: string) (menus: MenuSpec list) (toolbars: ToolbarRowSpec list) (workspace: Element) : Element =
+    compose st menus toolbars workspace

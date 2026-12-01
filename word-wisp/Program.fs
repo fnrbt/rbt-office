@@ -154,17 +154,36 @@ let main argv =
     let formatToolbar command =
         EH.formatCharacter st command
         Scheduler.requestFrame ()
+    let uniform fallback = function
+        | Rbt.Word.WordStyles.Uniform value -> value
+        | _ -> fallback
+    let formatValue pendingValue selectedValue fallback =
+        match st.Session.PendingFormat with
+        | Some pending -> pendingValue pending.PendingStyle
+        | None -> uniform fallback (selectedValue (selectionFormat()))
+    let blockStyle () =
+        match (selectionFormat()).HeadingLevel with
+        | Rbt.Word.WordStyles.Uniform level when level >= 1 && level <= 3 -> sprintf "heading-%d" level
+        | _ -> "normal"
     let wordState : WordUi.ShellState =
         { IsBoldActive = (fun () -> characterActive (fun style -> style.Bold) (fun format -> format.Bold))
           IsItalicActive = (fun () -> characterActive (fun style -> style.Italic) (fun format -> format.Italic))
           IsUnderlineActive = (fun () -> characterActive (fun style -> style.Underline) (fun format -> format.Underline))
-          IsAllCapsActive = (fun () -> false); IsSmallCapsActive = (fun () -> false); IsStrikeActive = (fun () -> false)
-          Alignment = alignment; BlockStyle = (fun () -> "Normal"); ListStyle = listStyle
-          NumberFormat = (fun () -> "decimal"); VertAlign = (fun () -> "baseline")
-          TextColor = (fun () -> "#000000"); HighlightColor = (fun () -> "transparent")
-          FontFamily = (fun () -> "Calibri"); FontSize = (fun () -> "11"); IsTrackChangesActive = (fun () -> false)
-          ParagraphStyles = (fun () -> []); CharacterStyles = (fun () -> [])
-          IsInTable = (fun () -> false); CanEdit = (fun () -> false)
+          IsAllCapsActive = (fun () -> characterActive (fun style -> style.AllCaps) (fun format -> format.AllCaps))
+          IsSmallCapsActive = (fun () -> characterActive (fun style -> style.SmallCaps) (fun format -> format.SmallCaps))
+          IsStrikeActive = (fun () -> characterActive (fun style -> style.Strike) (fun format -> format.Strike))
+          Alignment = alignment; BlockStyle = blockStyle; ListStyle = listStyle
+          NumberFormat = (fun () -> uniform None (selectionFormat()).NumberFormat |> Option.defaultValue "decimal")
+          VertAlign = (fun () -> formatValue (fun style -> style.VertAlign) (fun format -> format.VertAlign) None |> Option.defaultValue "baseline")
+          TextColor = (fun () -> formatValue (fun style -> style.Color) (fun format -> format.Color) None |> Option.defaultValue "#000000")
+          HighlightColor = (fun () -> formatValue (fun style -> style.Highlight) (fun format -> format.Highlight) None |> Option.defaultValue "transparent")
+          FontFamily = (fun () -> formatValue (fun style -> style.FontFamily) (fun format -> format.FontFamily) None |> Option.defaultValue "Calibri")
+          FontSize = (fun () -> (formatValue (fun style -> style.FontSize) (fun format -> format.FontSize) 11.0).ToString(Globalization.CultureInfo.InvariantCulture))
+          IsTrackChangesActive = (fun () -> false)
+          ParagraphStyles = (fun () -> [ choice "normal" "Normal"; choice "heading-1" "Heading 1"; choice "heading-2" "Heading 2"; choice "heading-3" "Heading 3" ])
+          CharacterStyles = (fun () -> [])
+          IsInTable = (fun () -> (Doc.selectedTableForColumnEdit st.Doc.Value).IsSome)
+          CanEdit = (fun () -> st.Doc.Value.Selection.IsSome)
           RecentFiles = (fun () -> []); OpenRecentFile = ignore }
     let wordActions : WordUi.ShellActions =
         { OpenFile = openFile; SaveFile = save; PrintPdf = ignore; OpenFindReplace = ignore
@@ -177,31 +196,61 @@ let main argv =
           RejectAllRevisions = ignore; InsertSectionBreak = ignore; OpenAnnotation = ignore
           OpenParagraphStyle = ignore; OpenTableCellStyle = ignore; OpenTableMargins = ignore
           OpenFontDialog = None; OpenParagraphBorders = None; OpenListsDialog = None; OpenVbaEditor = None
-          OpenInsertTable = ignore; InsertDefaultTable = ignore; InsertTableRow = ignore; InsertTableColumn = ignore
-          DeleteTableRow = ignore; DeleteTableColumn = ignore; ApplyHeading = ignore; ApplyNormalParagraph = ignore
-          ApplyParagraphStyle = ignore; ApplyCharacterStyle = ignore
+          OpenInsertTable = ignore
+          InsertDefaultTable = (fun () -> command (Rbt.Word.Session.InsertTable(2, 3)))
+          InsertTableRow = (fun () -> command Rbt.Word.Session.InsertRowAfter)
+          InsertTableColumn = (fun () -> command Rbt.Word.Session.InsertColumnAfter)
+          DeleteTableRow = (fun () -> command Rbt.Word.Session.DeleteRow)
+          DeleteTableColumn = (fun () -> command Rbt.Word.Session.DeleteColumn)
+          ApplyHeading = (Rbt.Word.Session.HeadingLevel >> command)
+          ApplyNormalParagraph = (fun () -> command Rbt.Word.Session.NormalStyle)
+          ApplyParagraphStyle = (Rbt.Word.Session.ParagraphStyle >> command)
+          ApplyCharacterStyle = (Rbt.Word.Session.CharacterCommand.NamedStyle >> formatToolbar)
           ToggleBullet = (fun () -> command Rbt.Word.Session.ToggleBulletList)
           ToggleNumbered = (fun () -> command Rbt.Word.Session.ToggleNumberedList)
-          ApplyNumberFormat = ignore
+          ApplyNumberFormat = (Rbt.Word.Session.NumberFormat >> command)
           IncreaseListIndent = (fun () -> command Rbt.Word.Session.IncreaseIndent)
           DecreaseListIndent = (fun () -> command Rbt.Word.Session.DecreaseIndent)
           ToggleBold = (fun () -> formatToolbar Rbt.Word.Session.CharacterCommand.Bold); ToggleItalic = (fun () -> formatToolbar Rbt.Word.Session.CharacterCommand.Italic)
-          ToggleUnderline = (fun () -> formatToolbar Rbt.Word.Session.CharacterCommand.Underline); ToggleAllCaps = ignore
-          ToggleSmallCaps = ignore; ToggleStrike = ignore; ClearFormatting = ignore; ApplyVertAlign = ignore
-          ApplyAlignment = (alignmentCommand >> command); ApplyFontFamily = ignore; ApplyFontSize = ignore
-          ApplyTextColor = ignore; ApplyHighlight = ignore }
+          ToggleUnderline = (fun () -> formatToolbar Rbt.Word.Session.CharacterCommand.Underline)
+          ToggleAllCaps = (fun () -> formatToolbar Rbt.Word.Session.CharacterCommand.AllCaps)
+          ToggleSmallCaps = (fun () -> formatToolbar Rbt.Word.Session.CharacterCommand.SmallCaps)
+          ToggleStrike = (fun () -> formatToolbar Rbt.Word.Session.CharacterCommand.Strike)
+          ClearFormatting = (fun () -> formatToolbar Rbt.Word.Session.CharacterCommand.Clear)
+          ApplyVertAlign = (fun value -> formatToolbar (Rbt.Word.Session.CharacterCommand.VertAlign (if value = "baseline" then None else Some value)))
+          ApplyAlignment = (alignmentCommand >> command)
+          ApplyFontFamily = (Rbt.Word.Session.CharacterCommand.FontFamily >> formatToolbar)
+          ApplyFontSize = (fun value -> match Double.TryParse(value, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with true, size when size > 0.0 -> formatToolbar (Rbt.Word.Session.CharacterCommand.FontSize size) | _ -> ())
+          ApplyTextColor = (fun value -> formatToolbar (Rbt.Word.Session.CharacterCommand.Color (Some value)))
+          ApplyHighlight = (fun value -> formatToolbar (Rbt.Word.Session.CharacterCommand.Highlight (if value = "transparent" then None else Some value))) }
+    // Do not present unavailable operations as working commands.
+    let unavailable =
+        set [ "word-menu-page-setup"; "word-menu-header-footer"; "word-menu-print-pdf"; "word-menu-find-replace"
+              "word-menu-insert-image"; "word-menu-insert-table"; "word-menu-insert-link"; "word-menu-insert-comment"
+              "word-menu-insert-note"; "word-menu-insert-date-time"; "word-menu-insert-page-number"; "word-menu-insert-textbox"
+              "word-menu-insert-caption"; "word-menu-bookmark"; "word-menu-insert-field"; "word-menu-insert-equation"
+              "word-menu-section-break-next"; "word-menu-paragraph-style"; "word-menu-insert-custom-table"
+              "word-menu-table-cell-style"; "word-menu-table-margins" ]
     let menus =
         WordUi.menus wordState wordActions
         |> List.map (fun menu ->
-            if menu.TestId = "word-file-menu" then
-                { menu with
-                    Items =
-                        menu.Items |> List.collect (fun item ->
-                            if item.TestId = "word-menu-save" then
-                                [ item; menuItem "word-menu-save-as" "Save as..." None saveAs ]
-                            else [ item ]) }
-            else menu)
-    let toolbarRows = WordUi.toolbarRows wordState wordActions
+            let items =
+                menu.Items |> List.collect (fun item ->
+                    let item = if Set.contains item.TestId unavailable then menuItemEnabled (fun () -> false) item else item
+                    if item.TestId = "word-menu-save" then
+                        [ item; menuItem "word-menu-save-as" "Save as..." None saveAs ]
+                    else [ item ])
+            { menu with Items = items })
+    let unavailableButtons = set [ "word-insert-image"; "word-insert-table"; "word-insert-link"; "word-insert-comment"; "word-find-replace" ]
+    let toolbarRows =
+        WordUi.toolbarRows wordState wordActions
+        |> List.map (fun row ->
+            let controls =
+                row.Controls |> List.map (function
+                    | ToolbarButton button when Set.contains button.TestId unavailableButtons ->
+                        ToolbarButton { button with IsEnabled = Some (fun () -> false) }
+                    | control -> control)
+            { row with Controls = controls })
 
     let workspace () : Element =
         let el =
@@ -237,7 +286,7 @@ let main argv =
         let content =
             columnA MStart CStretch 0.0
                 [ expanded 1 (workspace ())
-                  heightBox 22.0 (padXY 8.0 3.0 (textf 11.5 Ui.P.dim false (fun () -> status.Value))) ]
+                  Wisp.Tk86Menus.statusBar [ { Text = (fun () -> status.Value); Width = None } ] ]
         Shell.chrome shell (title ()) menus toolbarRows content
 
     match Array.tryFindIndex ((=) "--shot") argv with
@@ -249,8 +298,7 @@ let main argv =
     | _ ->
         // Editor keys flow through here (no focused field on the page); chrome fields, when open, take focus first.
         Wisp.Host.keyHandler.Value <- fun kc shift ctrl alt ->
-            if kc = 9 && shell.OpenMenu.Peek() >= 0 then shell.OpenMenu.Value <- -1
-            elif shell.Dialog.Peek().IsSome then ()
+            if shell.Dialog.Peek().IsSome then ()
             else
                 match KeyMap.translate kc shift with
                 | Some key when ctrl && (key = "o" || key = "O") -> openFile (); Scheduler.requestFrame ()
