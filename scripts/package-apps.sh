@@ -18,7 +18,7 @@ for app in word spreadsheet; do
   esac
   name="rbt-$app-$version-linux-x64"
   mkdir -p "$work/$name"
-  dotnet publish "$repo/$project" -c Release -r linux-x64 --self-contained true -o "$work/$name"
+  dotnet publish "$repo/$project" -c Release -r linux-x64 --self-contained false -o "$work/$name"
   cp "$repo/LICENSE" "$work/$name/LICENSE"
   tar -C "$work" -czf "$out/$name.tar.gz" "$name"
   rm -rf "$work/$name"
