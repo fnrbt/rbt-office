@@ -24,13 +24,13 @@ return {
         end
         return {}
     end,
-    ["release-desktop"] = function(ctx)
-        local version = assert(string.match(ctx.ref_name, "^refs/tags/(v%d+%.%d+%.%d+%-desktop%.%d+)$"))
+    ["release-desktop"] = function(_)
         return {
-            output = "release",
-            base = "set -euo pipefail; bash scripts/package-apps.sh " .. version .. " /workspace/build-output",
+            output = "package",
+            base = "set -euo pipefail; python3 .forge/publish-desktop",
             packages = {
                 read = { { registry = "41021897", ecosystem = "nuget" } },
+                publish = { { registry = "41021897", ecosystem = "nuget", mode = "explicit", prefix = "Rbt.Office" } },
             },
         }
     end,
