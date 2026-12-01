@@ -19,4 +19,7 @@
     <ProjectReference Include="../src/OfficeUi/Rbt.OfficeUi.fsproj" />
     <PackageReference Include="Rbt.Renderer" Version="$(RbtRendererPackageVersion)" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="../fonts/*.ttf;../fonts/OFL-*.txt" Link="fonts/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
