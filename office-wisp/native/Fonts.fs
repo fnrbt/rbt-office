@@ -7,7 +7,8 @@ let private resizeArrayToList (items: System.Collections.Generic.List<'T>) =
     result
 
 let private defaultFont = lazy (
-    [ "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    [ System.IO.Path.Combine(System.AppContext.BaseDirectory, "fonts", "LiberationSans-Regular.ttf")
+      "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
       "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"
       "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -49,6 +50,7 @@ let private fontDirs () =
         | null -> []
         | value -> value.Split(System.IO.Path.PathSeparator) |> List.ofArray
     for dir in configured @ [
+        System.IO.Path.Combine(System.AppContext.BaseDirectory, "fonts")
         System.IO.Path.GetFullPath(System.IO.Path.Combine(cwd, "artifacts/fonts/windows"))
         System.IO.Path.GetFullPath(System.IO.Path.Combine(cwd, "../../artifacts/fonts/windows"))
     ] do
