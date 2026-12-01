@@ -13,6 +13,9 @@ end
 
 return {
     select = function(ctx)
+        if string.match(ctx.ref_name, "^refs/tags/v%d+%.%d+%.%d+%-desktop%.%d+$") then
+            return { "release-desktop" }
+        end
         if string.match(ctx.ref_name, "^refs/tags/v%d+%.%d+%.%d+") then
             return { "publish-npm", "publish-format", "publish-fable", "publish-ui",
                      "publish-word", "publish-shaper", "publish-pdf", "publish-native",
@@ -20,6 +23,16 @@ return {
                      "publish-spreadsheet", "publish-spreadsheet-pdf", "publish-spreadsheet-native" }
         end
         return {}
+    end,
+    ["release-desktop"] = function(ctx)
+        local version = assert(string.match(ctx.ref_name, "^refs/tags/(v%d+%.%d+%.%d+%-desktop%.%d+)$"))
+        return {
+            output = "release",
+            base = "set -euo pipefail; bash scripts/package-apps.sh " .. version .. " /workspace/build-output",
+            packages = {
+                read = { { registry = "41021897", ecosystem = "nuget" } },
+            },
+        }
     end,
     ["publish-npm"] = function(_)
         return {
