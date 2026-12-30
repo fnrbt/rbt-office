@@ -84,38 +84,7 @@ let defaultViewport width height = {
     Measurer = None
 }
 
-/// The offsets of the rows (or columns) of a sheet: `offsets.[i]` is where
-/// row `i` starts - the sum of the sizes of the rows before it -, and
-/// `offsets.[count]` where the sheet ends. Only the rows up to the last one
-/// with a size of its own (or hidden by a filter) have an entry in memory;
-/// every row past it has the default size, and its offset is worked out. A
-/// sheet of 1 048 576 rows whose caret is in the last one costs what its
-/// sized rows cost.
-[<Sealed>]
-type AxisOffsets(known: float array, count: int, size: float) =
-    let last = known.Length - 1
-    let lastOffset = known.[last]
-    /// The offset of row `index` (0 .. count).
-    member _.Item with get (index: int) : float = if index <= last then known.[index] else lastOffset + float (index - last) * size
-    /// One more than the number of rows, as the array this stands for had it.
-    member _.Length = count + 1
-    member _.Count = count
-    /// The offsets that are held in memory (the first `Known.Length - 1` rows).
-    member _.Known = known
-    /// The size of every row past the known ones.
-    member _.DefaultSize = size
-    member this.GetSlice(first: int option, last: int option) : float array =
-        let first = defaultArg first 0
-        let last = defaultArg last count
-        Array.init (max 0 (last - first + 1)) (fun i -> this.[first + i])
-    /// The first index in 0 .. count whose offset is not below `target`.
-    member this.LowerBound(target: float) : int =
-        let mutable lo = 0
-        let mutable hi = count + 1
-        while lo < hi do
-            let mid = lo + ((hi - lo) / 2)
-            if this.[mid] < target then lo <- mid + 1 else hi <- mid
-        lo
+type AxisOffsets = Rbt.GridCore.Axis.AxisOffsets
 
 let private buildPrefixSizeCache count sizeAt =
     let prefix = Array.zeroCreate<float> (count + 1)
@@ -123,16 +92,8 @@ let private buildPrefixSizeCache count sizeAt =
         prefix.[i + 1] <- prefix.[i] + max 0.0 (sizeAt i)
     prefix
 
-/// The index whose span holds `offset` in a prefix-sum array (see
-/// `SheetMetrics`), clamped to the first / last index.
-let indexAtOffset (prefix: AxisOffsets) count offset =
-    let target = max 0.0 offset
-    let mutable lo = 0
-    let mutable hi = count
-    while lo < hi do
-        let mid = lo + ((hi - lo) / 2)
-        if prefix.[mid + 1] <= target then lo <- mid + 1 else hi <- mid
-    min lo (max 0 (count - 1))
+/// See `Axis.indexAtOffset`.
+let indexAtOffset (prefix: AxisOffsets) count offset = Rbt.GridCore.Axis.indexAtOffset prefix count offset
 
 let private endIndexAtOffset (prefix: AxisOffsets) count offset =
     min count (prefix.LowerBound (max 0.0 offset))

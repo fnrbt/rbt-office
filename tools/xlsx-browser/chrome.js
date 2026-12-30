@@ -1211,8 +1211,8 @@ checks['grid-end-of-sheet'] = async () => {
         check('Ctrl+Down with nothing below: row 1 048 576', [active(), grid.GetSelectionRef(), size()[0]], [[1048575, 0], 'A1048576', 1048576]);
         const last = cellBox(host, 1048575, 0);
         check('... which is in view, drawn', [last !== null && last.bottom <= scroller.getBoundingClientRect().bottom + 1 && last.top >= scroller.getBoundingClientRect().top, host.querySelectorAll('.spreadsheet-cell').length < 3000], [true, true]);
-        const layout = await import('/spreadsheet/Layout.js'), metrics = layout.metricsOf(grid.GetModel());
-        check('... and no row of the sheet has an entry of its own in memory', [layout.AxisOffsets__get_Known(metrics.RowPrefix).length < 200, layout.AxisOffsets__get_Length(metrics.RowPrefix)], [true, 1048577]);
+        const axis = await import('/grid-core/Axis.js'), layout = await import('/spreadsheet/Layout.js'), metrics = layout.metricsOf(grid.GetModel());
+        check('... and no row of the sheet has an entry of its own in memory', [axis.AxisOffsets__get_Known(metrics.RowPrefix).length < 200, axis.AxisOffsets__get_Length(metrics.RowPrefix)], [true, 1048577]);
         start = performance.now();
         grid.EnterText(1048575, 0, 'the last row'); await frame();
         note(`Ctrl+Down to row 1 048 576: ${down.toFixed(1)} ms; an entry there and its frame: ${(performance.now() - start).toFixed(1)} ms`);

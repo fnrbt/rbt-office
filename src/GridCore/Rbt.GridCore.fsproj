@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What every grid here is made of, knowing nothing of workbooks: where rows and columns are,
+       scrolling, which of them are in view, moving a selection. The spreadsheet and the record
+       grid (RecordGrid.fs) are both built on it. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Axis.fs" />
+    <Compile Include="Movement.fs" />
+    <Compile Include="Clipboard.fs" />
+    <Compile Include="ScrollView.fs" />
+    <Compile Include="RecordGrid.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Fable.Core" Version="4.3.0" />
+  </ItemGroup>
+</Project>

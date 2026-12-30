@@ -3,6 +3,9 @@
   <Folder Name="/src/FableUI/">
     <Project Path="src/FableUI/Rbt.FableUI.fsproj" />
   </Folder>
+  <Folder Name="/src/GridCore/">
+    <Project Path="src/GridCore/Rbt.GridCore.fsproj" />
+  </Folder>
   <Folder Name="/src/OfficeUi/">
     <Project Path="src/OfficeUi/Rbt.OfficeUi.fsproj" />
   </Folder>

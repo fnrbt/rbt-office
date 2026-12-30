@@ -38,6 +38,12 @@ This sequence supersedes the feature-pair queue and the historical migration
 order in the sharing audit. The first Spreadsheet and Word session slices and
 typed Word package boundary are implemented; remaining migrations are not completion claims.
 
+0. **Shared grid core (branch `grid-core`, not released):** `src/GridCore` holds
+   what a grid needs whatever its cells hold: axis offsets and hit tests, the
+   scroll mapping past the browser's height limit, selection steps and clipboard
+   text. The spreadsheet uses it. `RecordGrid.fs` is a second grid on the same
+   core for a host's records, addressed by row and column id and drawn by the
+   host. Its checks: `tools/grid-browser/record-grid.mjs --dist <dist>`.
 1. **Spreadsheet editing session and shared commands — implemented:**
    `src/Spreadsheet/Session.fs` owns workbook state, cell entry/recalculation,
    history, revisions and saved-state/replacement identity across browser and

@@ -39,6 +39,7 @@ const fail = (message) => {
 // its own build before the umbrella and gets the re-exported copies of its references.
 const projects = [
   { source: "Office.Formats", folder: "office-formats", bundle: true },
+  { source: "GridCore", folder: "grid-core", bundle: false },
   { source: "OfficeUi", folder: "office-ui", bundle: false },
   { source: "FableUI", folder: "fable-ui", bundle: true },
   { source: "Word", folder: "word", bundle: true },

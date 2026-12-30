@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Office.Formats/Rbt.OfficeFormat.fsproj" />
+    <ProjectReference Include="../GridCore/Rbt.GridCore.fsproj" />
     <ProjectReference Include="../OfficeUi/Rbt.OfficeUi.fsproj" />
     <ProjectReference Include="../FableUI/Rbt.FableUI.fsproj" />
     <ProjectReference Include="../Word/Rbt.Word.fsproj" />

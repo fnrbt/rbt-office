@@ -70,46 +70,8 @@ type CalculationInfo = { Kind: string; Reason: string; Stats: RecalcStats; Formu
 type ClipboardCapture = { SourceSheet: SheetId; Data: ClipboardData; Text: string }
 type ClipboardPasteKind = InternalPaste | ExternalPaste | IgnoredPaste
 
-/// Parse the quoted tab-separated text used by spreadsheet clipboards.
-let clipboardRowsOfText (text: string) : string array array =
-    let rows = ResizeArray<string array>()
-    let row = ResizeArray<string>()
-    let field = System.Text.StringBuilder()
-    let mutable quoted = false
-    let mutable atFieldStart = true
-    let mutable i = 0
-    let endField () =
-        row.Add (field.ToString())
-        field.Clear() |> ignore
-        atFieldStart <- true
-    let endRow () =
-        endField ()
-        rows.Add (row.ToArray())
-        row.Clear()
-    while i < text.Length do
-        let ch = text.[i]
-        if quoted then
-            if ch = '"' then
-                if i + 1 < text.Length && text.[i + 1] = '"' then
-                    field.Append '"' |> ignore
-                    i <- i + 1
-                else quoted <- false
-            else field.Append ch |> ignore
-        elif ch = '"' && atFieldStart then
-            quoted <- true
-            atFieldStart <- false
-        elif ch = '\t' then endField ()
-        elif ch = '\r' then
-            if i + 1 < text.Length && text.[i + 1] = '\n' then i <- i + 1
-            endRow ()
-        elif ch = '\n' then endRow ()
-        else
-            field.Append ch |> ignore
-            atFieldStart <- false
-        i <- i + 1
-    if field.Length > 0 || row.Count > 0 then endRow ()
-    rows.ToArray()
-
+/// See `Clipboard.rowsOfText`.
+let clipboardRowsOfText (text: string) : string array array = Rbt.GridCore.Clipboard.rowsOfText text
 
 type private Step = { Description: string; Owner: SheetId; Before: int; After: int
                       BeforeWorkbook: Workbook; AfterWorkbook: Workbook }

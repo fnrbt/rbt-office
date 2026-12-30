@@ -1,6 +1,7 @@
 #r "nuget: Fable.Core, 4.3.0"
 #r "../../src/Spreadsheet/bin/Debug/netstandard2.0/Rbt.OfficeFormat.dll"
 #r "../../src/Spreadsheet/bin/Debug/netstandard2.0/Rbt.Spreadsheet.dll"
+#r "../../src/Spreadsheet/bin/Debug/netstandard2.0/Rbt.GridCore.dll"
 
 // XlsxBridge: reader workbook -> editor models -> writer workbook, the one
 // conversion the web component (ExportXlsx) and the native editors share.

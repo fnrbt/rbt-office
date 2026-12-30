@@ -694,17 +694,6 @@ let private promiseThen (promise: JS.Promise<'T>) (next: 'T -> 'U): JS.Promise<'
 [<Emit("Promise.resolve($0)")>]
 let private promiseOf (value: 'T): JS.Promise<'T> = jsNative
 
-/// Selection as text for the clipboard: cells separated by tabs, rows by line
-/// feeds; a cell holding a tab, a line break or a quote is quoted, the way
-/// Excel and Sheets write and read it.
-let private tsvOfRows (rows: string array array) : string =
-    let field (text: string) =
-        if text.IndexOf '\t' >= 0 || text.IndexOf '\n' >= 0 || text.IndexOf '\r' >= 0 || text.IndexOf '"' >= 0 then
-            "\"" + text.Replace("\"", "\"\"") + "\""
-        else text
-    rows |> Array.map (fun row -> row |> Array.map field |> String.concat "\t") |> String.concat "\n"
-
-
 let private htmlEscape (text: string) =
     text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;")
 
@@ -1036,50 +1025,18 @@ type Spreadsheet(container: Element) as this =
     /// from or written to the page (scroll offsets, the size of the grid,
     /// pointer positions) is converted here.
     let mutable appliedZoom = 1.0
-    // Keep both the unzoomed CSS extent and the zoomed physical extent under
-    // eight million pixels, below Chromium and Firefox layout-coordinate limits.
-    let physicalExtentLimit = 8000000.0
-    let maxLogicalExtent () = physicalExtentLimit / max 1.0 appliedZoom
-    let mutable extentWidth = -1.0
-    let mutable extentHeight = -1.0
+    // A sheet may be larger than a browser can lay out (ScrollView.physicalLimit).
+    let mutable scrolledGrid : Element = null
+    let scrollY = Rbt.GridCore.ScrollView.vertical (fun () -> scrolledGrid)
+    let scrollX = Rbt.GridCore.ScrollView.horizontal (fun () -> scrolledGrid)
     let mutable originX = 0.0
     let mutable originY = 0.0
-    // A reveal can fall between physical pixels; keep its exact logical
-    // position until the browser scrollbar is moved independently.
-    let mutable anchorPhysicalX = -1.0
-    let mutable anchorPhysicalY = -1.0
-    let mutable anchorLogicalX = 0.0
-    let mutable anchorLogicalY = 0.0
-    let logicalScroll (physical: float) (extent: float) (client: float) =
-        let physicalMax = max 0.0 (min extent (maxLogicalExtent ()) * appliedZoom - client)
-        let logicalMax = max 0.0 (extent - client / appliedZoom)
-        if physicalMax <= 0.0 then 0.0 else min logicalMax (max 0.0 (physical * logicalMax / physicalMax))
-    let physicalScroll (logical: float) (extent: float) (client: float) =
-        let physicalMax = max 0.0 (min extent (maxLogicalExtent ()) * appliedZoom - client)
-        let logicalMax = max 0.0 (extent - client / appliedZoom)
-        if logicalMax <= 0.0 then 0.0 else min physicalMax (max 0.0 (logical * physicalMax / logicalMax))
-    let gridScrollTop (grid: Element) =
-        let physical = getScrollTop grid
-        if extentHeight > maxLogicalExtent () && physical = anchorPhysicalY then anchorLogicalY
-        else
-            anchorPhysicalY <- -1.0
-            logicalScroll physical extentHeight (getClientHeight grid)
-    let gridScrollLeft (grid: Element) =
-        let physical = getScrollLeft grid
-        if extentWidth > maxLogicalExtent () && physical = anchorPhysicalX then anchorLogicalX
-        else
-            anchorPhysicalX <- -1.0
-            logicalScroll physical extentWidth (getClientWidth grid)
+    let gridScrollTop (grid: Element) = scrolledGrid <- grid; scrollY.Position
+    let gridScrollLeft (grid: Element) = scrolledGrid <- grid; scrollX.Position
     let gridClientWidth (grid: Element) = getClientWidth grid / appliedZoom
     let gridClientHeight (grid: Element) = getClientHeight grid / appliedZoom
-    let setGridScrollTop (grid: Element) (value: float) =
-        setScrollTop grid (physicalScroll value extentHeight (getClientHeight grid))
-        anchorPhysicalY <- getScrollTop grid
-        anchorLogicalY <- max 0.0 (min (max 0.0 (extentHeight - gridClientHeight grid)) value)
-    let setGridScrollLeft (grid: Element) (value: float) =
-        setScrollLeft grid (physicalScroll value extentWidth (getClientWidth grid))
-        anchorPhysicalX <- getScrollLeft grid
-        anchorLogicalX <- max 0.0 (min (max 0.0 (extentWidth - gridClientWidth grid)) value)
+    let setGridScrollTop (grid: Element) (value: float) = scrolledGrid <- grid; scrollY.Position <- value
+    let setGridScrollLeft (grid: Element) (value: float) = scrolledGrid <- grid; scrollX.Position <- value
     let paneX pane x = if pane >= 2 then x else x - originX
     let paneY pane y = if pane = 1 || pane = 3 then y else y - originY
     let pointerX (e: obj) (grid: Element) = (getClientX e - getBoundingLeft grid) / appliedZoom
@@ -2365,12 +2322,17 @@ type Spreadsheet(container: Element) as this =
             match contentElement, gridContainer with
             | Some content, Some grid ->
                 appliedZoom <- zoom
+                scrollX.Zoom <- zoom
+                scrollY.Zoom <- zoom
                 // (A cell's edges are rounded to the screen's pixels at the zoom: every cell is placed again.)
                 styleEpoch <- styleEpoch + 1
                 setStyle content "zoom" (if zoom = 1.0 then "" else string zoom)
                 containerHeight <- gridClientHeight grid
                 containerWidth <- gridClientWidth grid
-            | _ -> appliedZoom <- zoom
+            | _ ->
+                appliedZoom <- zoom
+                scrollX.Zoom <- zoom
+                scrollY.Zoom <- zoom
 
     /// Give the scrolled content the extent of the active sheet, so that
     /// every row and column can be scrolled to. Done whenever the sheet's
@@ -2387,13 +2349,13 @@ type Spreadsheet(container: Element) as this =
             let metrics = SpreadsheetLayout.metricsOf model
             let width = rowHeaderWidth + metrics.ColPrefix.[metrics.ColCount]
             let height = headerHeight + metrics.RowPrefix.[metrics.RowCount]
-            if width <> extentWidth || height <> extentHeight || oldZoom <> appliedZoom then
-                extentWidth <- width
-                extentHeight <- height
-                setStyle content "width" (string (min width (maxLogicalExtent ())) + "px")
-                setStyle content "height" (string (min height (maxLogicalExtent ())) + "px")
+            if width <> scrollX.Extent || height <> scrollY.Extent || oldZoom <> appliedZoom then
+                scrollX.Extent <- width
+                scrollY.Extent <- height
+                setStyle content "width" (string scrollX.LaidOut + "px")
+                setStyle content "height" (string scrollY.LaidOut + "px")
                 // Out-of-view descendants must not enlarge the bounded scroll area.
-                setStyle content "overflow" (if width > maxLogicalExtent () || height > maxLogicalExtent () then "clip" else "")
+                setStyle content "overflow" (if scrollX.IsBounded || scrollY.IsBounded then "clip" else "")
                 setGridScrollTop grid oldTop
                 setGridScrollLeft grid oldLeft
                 scrollTop <- gridScrollTop grid
@@ -2414,26 +2376,12 @@ type Spreadsheet(container: Element) as this =
                 let row = max 0 (min (metrics.RowCount - 1) row)
                 let col = max 0 (min (metrics.ColCount - 1) col)
                 if col >= model.FrozenCols then
-                    let frozen = metrics.ColPrefix.[max 0 (min metrics.ColCount model.FrozenCols)]
-                    let left = metrics.ColPrefix.[col]
-                    let right = metrics.ColPrefix.[col + 1]
-                    let width = gridClientWidth grid - rowHeaderWidth
                     let current = gridScrollLeft grid
-                    let wanted =
-                        if left < current + frozen then left - frozen
-                        elif right > current + width then min (left - frozen) (right - width)
-                        else current
+                    let wanted = Rbt.GridCore.Axis.revealScroll metrics.ColPrefix (max 0 (min metrics.ColCount model.FrozenCols)) col current (gridClientWidth grid - rowHeaderWidth)
                     if wanted <> current then setGridScrollLeft grid (max 0.0 wanted)
                 if row >= model.FrozenRows then
-                    let frozen = metrics.RowPrefix.[max 0 (min metrics.RowCount model.FrozenRows)]
-                    let top = metrics.RowPrefix.[row]
-                    let bottom = metrics.RowPrefix.[row + 1]
-                    let height = gridClientHeight grid - headerHeight
                     let current = gridScrollTop grid
-                    let wanted =
-                        if top < current + frozen then top - frozen
-                        elif bottom > current + height then min (top - frozen) (bottom - height)
-                        else current
+                    let wanted = Rbt.GridCore.Axis.revealScroll metrics.RowPrefix (max 0 (min metrics.RowCount model.FrozenRows)) row current (gridClientHeight grid - headerHeight)
                     if wanted <> current then setGridScrollTop grid (max 0.0 wanted)
                 scrollTop <- gridScrollTop grid
                 scrollLeft <- gridScrollLeft grid
@@ -2457,26 +2405,8 @@ type Spreadsheet(container: Element) as this =
             | _ -> from.Col
         let visibleRow r = r >= metrics.RowCount || metrics.RowPrefix.[r + 1] > metrics.RowPrefix.[r]
         let visibleCol c = c >= metrics.ColCount || metrics.ColPrefix.[c + 1] > metrics.ColPrefix.[c]
-        let mutable row = startRow
-        let mutable col = startCol
-        if deltaRow <> 0 then
-            let step = sign deltaRow
-            let mutable remaining = abs deltaRow
-            let mutable next = row + step
-            while remaining > 0 && next >= 0 && next < model.RowCount do
-                if visibleRow next then
-                    row <- next
-                    remaining <- remaining - 1
-                next <- next + step
-        if deltaCol <> 0 then
-            let step = sign deltaCol
-            let mutable remaining = abs deltaCol
-            let mutable next = col + step
-            while remaining > 0 && next >= 0 && next < model.ColCount do
-                if visibleCol next then
-                    col <- next
-                    remaining <- remaining - 1
-                next <- next + step
+        let row = Rbt.GridCore.Movement.step model.RowCount visibleRow startRow deltaRow
+        let col = Rbt.GridCore.Movement.step model.ColCount visibleCol startCol deltaCol
         { Row = max 0 (min (model.RowCount - 1) row); Col = max 0 (min (model.ColCount - 1) col) }
 
     /// Ctrl+arrow: the edge of the block of data in a direction - the last
@@ -2548,7 +2478,7 @@ type Spreadsheet(container: Element) as this =
 
     /// The selection as tab-separated text (what the cells show).
     let selectionText () : string =
-        selectionCellRows () |> Array.map (Array.map (fun (_, data) -> cellText data)) |> tsvOfRows
+        selectionCellRows () |> Array.map (Array.map (fun (_, data) -> cellText data)) |> Rbt.GridCore.Clipboard.textOfRows
 
     /// The selection as an HTML table, with the formatting other spreadsheets read.
     let selectionHtml () : string =
@@ -3585,17 +3515,7 @@ type Spreadsheet(container: Element) as this =
             let mutable found = false
             while not found && steps < rows * cols do
                 steps <- steps + 1
-                let row, col =
-                    if deltaCol <> 0 then
-                        let col = cell.Col + sign deltaCol
-                        if col > right then (if cell.Row >= bottom then top else cell.Row + 1), left
-                        elif col < left then (if cell.Row <= top then bottom else cell.Row - 1), right
-                        else cell.Row, col
-                    else
-                        let row = cell.Row + sign deltaRow
-                        if row > bottom then top, (if cell.Col >= right then left else cell.Col + 1)
-                        elif row < top then bottom, (if cell.Col <= left then right else cell.Col - 1)
-                        else row, cell.Col
+                let struct (row, col) = Rbt.GridCore.Movement.nextInBlock top left bottom right cell.Row cell.Col deltaRow deltaCol
                 cell <- { Row = row; Col = col }
                 found <-
                     (getRowHeight row model > 0.0 && getColumnWidth col model > 0.0)
@@ -4804,8 +4724,9 @@ type Spreadsheet(container: Element) as this =
             syncExtent()
             match gridContainer with
             | Some grid ->
-                originX <- if extentWidth > maxLogicalExtent () then scrollLeft - getScrollLeft grid / appliedZoom else 0.0
-                originY <- if extentHeight > maxLogicalExtent () then scrollTop - getScrollTop grid / appliedZoom else 0.0
+                scrolledGrid <- grid
+                originX <- scrollX.OriginAt scrollLeft
+                originY <- scrollY.OriginAt scrollTop
             | None -> originX <- 0.0; originY <- 0.0
             let metrics = SpreadsheetLayout.metricsOf model
             let rowPrefix = metrics.RowPrefix
@@ -4864,14 +4785,8 @@ type Spreadsheet(container: Element) as this =
             let hasMerges = not model.MergedCells.IsEmpty
 
             // The rows and columns in view, and one more on each side.
-            let viewTop = scrollTop + frozenH
-            let viewBottom = scrollTop + containerHeight - headerHeight
-            let viewLeft = scrollLeft + frozenW
-            let viewRight = scrollLeft + containerWidth - rowHeaderWidth
-            let firstRow = if rowCount = 0 then 0 else max frozenRows (SpreadsheetLayout.indexAtOffset rowPrefix rowCount viewTop - 1)
-            let lastRow = if rowCount = 0 then -1 else min (rowCount - 1) (SpreadsheetLayout.indexAtOffset rowPrefix rowCount viewBottom + 1)
-            let firstCol = if colCount = 0 then 0 else max frozenCols (SpreadsheetLayout.indexAtOffset colPrefix colCount viewLeft - 1)
-            let lastCol = if colCount = 0 then -1 else min (colCount - 1) (SpreadsheetLayout.indexAtOffset colPrefix colCount viewRight + 1)
+            let struct (firstRow, lastRow) = Rbt.GridCore.Axis.inView rowPrefix rowCount frozenRows scrollTop (containerHeight - headerHeight)
+            let struct (firstCol, lastCol) = Rbt.GridCore.Axis.inView colPrefix colCount frozenCols scrollLeft (containerWidth - rowHeaderWidth)
 
             let visit (row: int) (col: int) =
                 let mutable r = row
@@ -5728,7 +5643,7 @@ type Spreadsheet(container: Element) as this =
                         else "top:" + px across + ";left:" + px along + ";height:" + px size + ";width:" + px length + ";"
                     let edge = if rows then "border-right:1px solid #a6a6a6;" else "border-bottom:1px solid #a6a6a6;"
                     if thickness > 0.0 then
-                        put scrolled "spreadsheet-outline-strip" (rect 0.0 (min (origin + prefix.[count]) (maxLogicalExtent ())) 0.0 thickness + stripBackground + edge + "z-index:1") |> ignore
+                        put scrolled "spreadsheet-outline-strip" (rect 0.0 (min (origin + prefix.[count]) (Rbt.GridCore.ScrollView.physicalLimit / max 1.0 appliedZoom)) 0.0 thickness + stripBackground + edge + "z-index:1") |> ignore
                         // (Groups that scroll pass under the strip of the frozen rows / columns.)
                         if frozen > 0 then
                             put layer.FrozenHeaders "spreadsheet-outline-strip" (rect origin prefix.[frozen] 0.0 thickness + stripBackground + edge + "z-index:4") |> ignore
@@ -5896,11 +5811,11 @@ type Spreadsheet(container: Element) as this =
                 // Huge selections are clipped outside the viewport before being
                 // handed to CSS, whose coordinate and size ranges are finite.
                 let x0, x1 =
-                    if pane < 2 && extentWidth > maxLogicalExtent () then
+                    if pane < 2 && scrollX.IsBounded then
                         max x0 (scrollLeft - 1000.0), min x1 (scrollLeft + containerWidth + 1000.0)
                     else x0, x1
                 let y0, y1 =
-                    if pane <> 1 && pane <> 3 && extentHeight > maxLogicalExtent () then
+                    if pane <> 1 && pane <> 3 && scrollY.IsBounded then
                         max y0 (scrollTop - 1000.0), min y1 (scrollTop + containerHeight + 1000.0)
                     else y0, y1
                 if x1 <= x0 || y1 <= y0 then None
@@ -6897,7 +6812,7 @@ type Spreadsheet(container: Element) as this =
         listen gridDiv "wheel" (fun e ->
             // A scrollbar thumb maps the entire sheet, but a wheel or
             // trackpad still travels in screen pixels, not in scrollbar ratios.
-            if not (eventFlag e "ctrlKey") && (extentWidth > maxLogicalExtent () || extentHeight > maxLogicalExtent ()) then
+            if not (eventFlag e "ctrlKey") && (scrollX.IsBounded || scrollY.IsBounded) then
                 let mode = wheelDeltaMode e
                 let dx, dy = wheelDeltaX e, wheelDeltaY e
                 let dx, dy = if eventFlag e "shiftKey" && dx = 0.0 then dy, 0.0 else dx, dy
@@ -7329,10 +7244,12 @@ type Spreadsheet(container: Element) as this =
         gridContainer <- Some gridDiv
         contentElement <- Some content
         disposed <- false
-        extentWidth <- -1.0
-        extentHeight <- -1.0
+        scrollX.Extent <- -1.0
+        scrollY.Extent <- -1.0
         // (The new nodes are at 100 % with their headers shown: see syncView.)
         appliedZoom <- 1.0
+        scrollX.Zoom <- 1.0
+        scrollY.Zoom <- 1.0
         appliedHeaders <- true
         headBand <- 30.0
         sideBand <- 50.0

@@ -1,5 +1,6 @@
 #r "nuget: Fable.Core, 4.3.0"
 #r "../../src/Spreadsheet/bin/Debug/netstandard2.0/Rbt.Spreadsheet.dll"
+#r "../../src/Spreadsheet/bin/Debug/netstandard2.0/Rbt.GridCore.dll"
 
 open Rbt.Spreadsheet.Model
 module Ops = Rbt.Spreadsheet.SheetOps
