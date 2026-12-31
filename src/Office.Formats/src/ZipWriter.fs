@@ -83,33 +83,46 @@ let createPackageReusing (source: obj) (reuse: (string * byte[]) list) (textFile
     }
 
 #if !FABLE_COMPILER
+let private utf8NoBom = System.Text.UTF8Encoding(false)
+
+/// Stream text and binary ZIP entries directly into `destination` without allocating
+/// intermediate UTF-8 `byte[]` copies per XML part or `MemoryStream.ToArray()` buffers.
+let writePackageWithBinaryToStream (destination: Stream) (textFiles: PackageFile list) (binaryFiles: (string * byte[]) list) : unit =
+    use archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen = true)
+    for file in textFiles do
+        let entry = archive.CreateEntry(file.Path, CompressionLevel.Optimal)
+        use entryStream = entry.Open()
+        use writer = new StreamWriter(entryStream, utf8NoBom, 4096, leaveOpen = true)
+        writer.Write(file.Content)
+    for path, content in binaryFiles do
+        let entry = archive.CreateEntry(path, CompressionLevel.Optimal)
+        use entryStream = entry.Open()
+        if content.Length > 0 then
+            entryStream.Write(content, 0, content.Length)
+
+let writePackageToStream (destination: Stream) (files: PackageFile list) : unit =
+    writePackageWithBinaryToStream destination files []
+
+let private estimateZipCapacity (textFiles: PackageFile list) (binaryFiles: (string * byte[]) list) : int =
+    let mutable est = 512L
+    for file in textFiles do
+        // XML typically compresses to ~25% + local/central directory overhead
+        est <- est + int64 (file.Content.Length / 4) + 128L
+    for _, content in binaryFiles do
+        est <- est + int64 content.Length + 128L
+    int (min (int64 System.Int32.MaxValue) (max 1024L est))
+
 /// Native version of `createPackage` that returns the zipped bytes
-/// directly (no JS Blob involved). Apps can then write to disk or send
-/// over the wire.
+/// directly (no JS Blob involved). Streams XML directly into ZipArchive
+/// without intermediate `Encoding.UTF8.GetBytes` allocations per part.
 let createPackageBytes (files: PackageFile list) : byte[] =
-    use stream = new MemoryStream()
-    do
-        use archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen = true)
-        for file in files do
-            let entry = archive.CreateEntry(file.Path, CompressionLevel.Optimal)
-            use entryStream = entry.Open()
-            let bytes = System.Text.Encoding.UTF8.GetBytes(file.Content)
-            entryStream.Write(bytes, 0, bytes.Length)
+    use stream = new MemoryStream(estimateZipCapacity files [])
+    writePackageToStream stream files
     stream.ToArray()
 
 let createPackageBytesWithBinary (textFiles: PackageFile list) (binaryFiles: (string * byte[]) list) : byte[] =
-    use stream = new MemoryStream()
-    do
-        use archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen = true)
-        for file in textFiles do
-            let entry = archive.CreateEntry(file.Path, CompressionLevel.Optimal)
-            use entryStream = entry.Open()
-            let bytes = System.Text.Encoding.UTF8.GetBytes(file.Content)
-            entryStream.Write(bytes, 0, bytes.Length)
-        for path, content in binaryFiles do
-            let entry = archive.CreateEntry(path, CompressionLevel.Optimal)
-            use entryStream = entry.Open()
-            entryStream.Write(content, 0, content.Length)
+    use stream = new MemoryStream(estimateZipCapacity textFiles binaryFiles)
+    writePackageWithBinaryToStream stream textFiles binaryFiles
     stream.ToArray()
 
 let createPackageFileFromDirectory (sourceDirectory: string) (outputPath: string) =

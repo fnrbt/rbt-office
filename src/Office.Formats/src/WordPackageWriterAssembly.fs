@@ -2614,10 +2614,14 @@ let private preparePackage (ctx: PackageContext) (package: EditorPackage) =
             | _ -> file)
     let binaryFiles =
         // (Every part a relationship of the package names, as its path.)
+        // Filter to relationship parts BEFORE UTF-8 decoding so binary media/fonts are never decoded!
         let named =
-            (files |> List.map (fun file -> file.Path, file.Content))
-            @ (binaryFiles |> List.map (fun (path, data) -> path, System.Text.Encoding.UTF8.GetString data))
-            |> List.filter (fun (path, _) -> PartPath.ofRelationships path |> Option.isSome)
+            ((files |> List.choose (fun file ->
+                if PartPath.ofRelationships file.Path |> Option.isSome then Some (file.Path, file.Content)
+                else None))
+             @ (binaryFiles |> List.choose (fun (path, data) ->
+                if PartPath.ofRelationships path |> Option.isSome then Some (path, System.Text.Encoding.UTF8.GetString data)
+                else None)))
             |> List.collect (fun (path, text) ->
                 OpcXml.relationshipsOrEmpty text |> List.filter (fun rel -> not rel.External) |> List.map (OpcXml.targetPath (OpcXml.ownerDirectory path)))
             |> Set.ofList
@@ -2727,6 +2731,14 @@ let writeTypedPackage (package: EditorPackage) : Fable.Core.JS.Promise<obj> =
 let writeFromEditorPackage (package: obj) : Fable.Core.JS.Promise<obj> =
     package |> WordEditorPackage.packageOfEditorObject |> writeTypedPackage
 #else
+let writeTypedPackageToStream (destination: System.IO.Stream) (package: EditorPackage) : unit =
+    match unchangedBytes package with
+    | Some bytes -> destination.Write(bytes, 0, bytes.Length)
+    | None ->
+        let ctx = createPackageContext ()
+        let files, binaryFiles = preparePackage ctx package
+        writePackageWithBinaryToStream destination files binaryFiles
+
 let writeTypedPackageBytes (package: EditorPackage) : byte[] =
     match unchangedBytes package with
     | Some bytes -> Array.copy bytes
